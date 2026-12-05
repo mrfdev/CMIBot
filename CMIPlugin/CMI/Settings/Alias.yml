@@ -1063,6 +1063,10 @@ Alias:
   setmotd:
     Enabled: true
     Tab: true
+  # /cmi setplayerrespawn $1-
+  setplayerrespawn:
+    Enabled: true
+    Tab: true
   # /cmi setrt $1-
   setrt:
     Enabled: true

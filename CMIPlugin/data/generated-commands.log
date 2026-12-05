@@ -227,6 +227,7 @@
 /cmi setfirstspawn (playerName) - Sets first spawn point
 /cmi sethome (homeName) (playerName) (-p) (-l:worldName;x;y;z) (block/Material) (slotNumber) (-overwrite) - Sets home location
 /cmi setmotd [newMotd] (-s) - Set server motd
+/cmi setplayerrespawn (playerName) ([world;x;y;z;yaw;pitch]) (-s) - Sets or clears players personal respawn point (bed/anchor)
 /cmi setrt (worldName) (center:[x]:[z]) (min:[range]) (max:[range]) (square/circle) (enabled/disabled) - Set random teleport bounds
 /cmi setspawn (playerName) (true/false) (-g:[groupName]) (-rng:[range]) (-w:world,world_nether) (-loc:[world;x;y;z;yaw;pitch]) - Sets spawn command teleport point
 /cmi setwarp [warpName] (reqPermission) (hand/head/head:[playerName]) (slot) (autoLore) (-g:[groupName]) (world;x;y;z;yaw;pitch) (-confirm) - Sets warp location

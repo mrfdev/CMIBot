@@ -112,6 +112,12 @@
 # Formatted list of online players
 %cmi_onlineplayers_names%
 
+# Formatted users balance
+%cmi_p_[playerName]_balance_formatted%
+
+# Clean users balance
+%cmi_p_[playerName]_balance%
+
 # Indication if player is banned
 %cmi_p_[playerName]_banned%
 
@@ -153,6 +159,9 @@
 
 # Player server name
 %cmi_p_[playerName]_servername%
+
+# Clean truncated users balance
+%cmi_p_[playerName]_shortbalance%
 
 # Left jail time in seconds. Example: 2365
 %cmi_p_[playerName]_sjailtime%
@@ -472,6 +481,9 @@
 # Players nick name if set or players name otherwise
 %cmi_user_nickname%
 
+# Player statistics in plain numbers
+%cmi_user_numericstats_[mainStat(:optionalSubStat)]%
+
 # Returns player online status
 %cmi_user_online%
 
@@ -549,6 +561,9 @@
 
 # Player server name
 %cmi_user_servername%
+
+# Clean truncated users balance
+%cmi_user_shortbalance%
 
 # Sign spy state
 %cmi_user_signspy%

@@ -3596,6 +3596,16 @@ command:
       - use _ to create space, if you need more than one use _ followed with space
     info:
       changed: '{gcp}Changed motd to:'
+  setplayerrespawn:
+    help:
+      info: Sets or clears players personal respawn point (bed/anchor)
+      args: (playerName) ([world;x;y;z;yaw;pitch]) (-s)
+      explanation:
+      - This location will be picked by ReSpawn priority bedLocation (or anchor if
+        location is in nether world)
+      - 'Example: cmi setplayerrespawn Zrips world;-191.5;73.5;287.5;0.0;-5.0'
+    info:
+      set: '{gcp}Respawn point for {gcs}[playerName] {gcp}set to ({gcs}[world]{gcp},{gcs}[x]{gcp},{gcs}[y]{gcp},{gcs}[z]{gcp})'
   setrt:
     help:
       info: Set random teleport bounds
