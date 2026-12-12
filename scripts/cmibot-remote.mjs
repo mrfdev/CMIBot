@@ -115,15 +115,18 @@ function parseConfiguration(contents) {
     throw new ConfigurationError("Remote configuration must be a JSON object.");
   }
 
-  const keys = Object.keys(raw).sort();
+  const keys = Object.keys(raw).filter(key => key !== "updateAlertsRoot").sort();
   if (keys.length !== EXPECTED_CONFIG_KEYS.length || keys.some((key, index) => key !== EXPECTED_CONFIG_KEYS[index])) {
-    throw new ConfigurationError("Remote configuration must contain only host, nodePath, and projectRoot.");
+    throw new ConfigurationError("Expected host, nodePath, projectRoot and optionally updateAlertsRoot.");
   }
 
   return Object.freeze({
     host: validateHost(raw.host),
     nodePath: validateAbsolutePath(raw.nodePath, "Node executable path"),
     projectRoot: validateAbsolutePath(raw.projectRoot, "project path"),
+    updateAlertsRoot: Object.hasOwn(raw, "updateAlertsRoot")
+      ? validateAbsolutePath(raw.updateAlertsRoot, "local confirmation helper directory")
+      : null,
   });
 }
 
@@ -209,11 +212,30 @@ async function runRemote(configuration, remoteCommand) {
   });
 }
 
+async function syncConfirmations(operatorRoot) {
+  const tool = path.join(operatorRoot, ".deploy", "maintenance", "scripts", "maintenance.mjs");
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [tool, "sync", repositoryRoot], {
+      cwd: operatorRoot,
+      stdio: ["ignore", "inherit", "ignore"],
+      timeout: 120_000,
+    });
+    child.once("error", () => resolve(false));
+    child.once("exit", (code) => resolve(code === 0));
+  });
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   const operation = parseOperation(command, args);
   const configuration = await loadConfiguration();
   process.exitCode = await runRemote(configuration, buildRemoteCommand(configuration, operation));
+  if (process.exitCode === 0 && command === "deploy" && !args.length && configuration.updateAlertsRoot) {
+    // The deploy has already passed its own health gate. Never undo it for a secondary sync failure.
+    if (!(await syncConfirmations(configuration.updateAlertsRoot))) {
+      console.warn("LookupBot deployed successfully. UpdateAlerts confirmations need a retry.");
+    }
+  }
 }
 
 main().catch((error) => {
