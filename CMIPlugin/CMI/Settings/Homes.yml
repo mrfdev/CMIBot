@@ -67,6 +67,8 @@ Homes:
   # When set to true by interacting with bed, regular home location will be created
   # When set to false vanilla bed home location will be set
   BedInteraction: true
+  # When enabled we will include straw beds into auto home creation
+  IncludeStrawBed: false
   # When set to true, you can only set home location when you shift click a bed
   onlyShiftBed: false
   # Removes bed location when home location was created by clicking on that bed
