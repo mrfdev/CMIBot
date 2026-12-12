@@ -303,6 +303,36 @@ test("remote deploy supports only deploy and rollback", async () => {
   }
 });
 
+test("only a healthy forward deployment triggers the optional local confirmation helper", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lookup-confirm-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const scripts = path.join(root, ".deploy", "maintenance", "scripts");
+  await fs.mkdir(scripts, { recursive: true });
+  const helper = path.join(scripts, "maintenance.mjs");
+  const marker = path.join(root, "called.json");
+  await fs.writeFile(helper, [
+    'import fs from "node:fs/promises";',
+    'await fs.writeFile("called.json", JSON.stringify(process.argv.slice(2)));',
+  ].join("\n"));
+  const configuration = { ...defaultConfiguration, updateAlertsRoot: root };
+  const failed = await createFixture(root, { configuration, exitCode: 3 });
+  await assert.rejects(runRemote(["deploy"], failed.environment), { code: 3 });
+  const fixture = await createFixture(root, { configuration });
+  for (const args of [["deploy", "--rollback"], ["update"], ["restart"], ["status"]]) {
+    await runRemote(args, fixture.environment);
+  }
+  await assert.rejects(fs.access(marker), { code: "ENOENT" });
+  await runRemote(["deploy"], fixture.environment);
+  assert.deepEqual(JSON.parse(await fs.readFile(marker)), ["sync", repositoryRoot]);
+  assert.deepEqual(await readArguments(fixture.argumentsPath), [
+    ...sshPrefix, "'/runtime/node' '/srv/lookupbot/scripts/deploy.mjs'",
+  ]);
+  await fs.writeFile(helper, 'console.error("private detail"); process.exitCode = 1;');
+  const result = await runRemote(["deploy"], fixture.environment);
+  assert.match(result.stderr, /confirmations need a retry/);
+  assert.doesNotMatch(result.stderr, /private detail/);
+});
+
 test("remote update uses the safe updater with a minimal Node-aware path", async () => {
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-remote-"));
   try {
