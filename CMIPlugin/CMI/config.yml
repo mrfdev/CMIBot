@@ -144,7 +144,7 @@ Delivery:
     # NONE, FLAT, PER_ITEM, or WORTH (WorthPercentage of item worth, with DeliveryPrice per-item fallback)
     Mode: NONE
     # Sender fee; Charge.Mode determines whether it is per delivery or per item
-    DeliveryPrice: 0
+    DeliveryPrice: 0.0
     # Percentage of item worth charged in WORTH mode; items without a configured worth use DeliveryPrice per item
     WorthPercentage: 100.0
 FileSave:

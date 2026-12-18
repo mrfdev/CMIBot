@@ -1075,6 +1075,7 @@ command:
       guiMessageSetButton: '{gcs}Message: [message]'
       guiSendButton: '{gcs}Send delivery'
       guiSendButtonCost: '{gcs}Send delivery for {gcs}[amount]'
+      guiSendButtonReceiverPays: '{gcp}Receiver pays: {gcs}[amount]'
       guiSendCostTitle: '{gcp}Delivery to {gcs}[player] {gcp}| Cost: {gcs}[amount]'
       guiCancelButton: '{gcs}Cancel'
       chatMessagePrompt: '{gcp}Type an optional delivery message, or ''cancel''.'
