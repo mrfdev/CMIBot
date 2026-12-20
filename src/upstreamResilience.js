@@ -86,14 +86,33 @@ export function isTemporaryUpstreamError(error) {
   return true;
 }
 
-function retryReason(error) {
+// Only these categories and valid HTTP statuses may leave the check as failure details.
+export function upstreamFailureCode(error) {
+  if (error instanceof UpstreamCircuitOpenError) return "cooldown";
   if (error instanceof UpstreamHttpError) {
-    return "http";
+    return Number.isInteger(error.status) && error.status >= 300 && error.status <= 599
+      ? error.status
+      : "network";
   }
-  if (["AbortError", "TimeoutError"].includes(error?.name) || error?.code === "ETIMEDOUT") {
+  const code = error?.cause?.code ?? error?.code;
+  if (
+    ["AbortError", "TimeoutError"].includes(error?.name) ||
+    ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(code)
+  ) {
     return "timeout";
   }
-  return "network";
+  if (["ENOTFOUND", "EAI_AGAIN"].includes(code)) return "dns";
+  if (code === "ECONNREFUSED") return "refused";
+  if (code === "ECONNRESET") return "reset";
+  if (error instanceof TypeError || ["ECONNABORTED", "EHOSTUNREACH", "ENETDOWN", "ENETUNREACH"].includes(code)) {
+    return "network";
+  }
+  return "metadata";
+}
+
+function retryReason(error) {
+  if (error instanceof UpstreamHttpError) return "http";
+  return upstreamFailureCode(error) === "timeout" ? "timeout" : "network";
 }
 
 export function createUpstreamResilience(options = {}) {

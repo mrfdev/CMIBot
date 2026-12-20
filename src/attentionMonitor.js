@@ -2,6 +2,7 @@ import { serviceLogger } from "./logger.js";
 import { getVersionAttentionSummary } from "./versionCatalog.js";
 
 const MAX_UPDATE_DETAILS = 6;
+const DISCORD_MESSAGE_LIMIT = 2_000;
 
 function toTimestamp(value) {
   const timestamp = new Date(value).getTime();
@@ -26,10 +27,11 @@ function sanitizeAlertText(value, fallback, maxLength = 80) {
 function formatTrackedRelease(resource) {
   const version = sanitizeAlertText(resource?.version, "unknown", 48);
   const build = resource?.build == null ? Number.NaN : Number(resource.build);
+  if (version.endsWith(`-DEV-${build}`)) return version;
   return Number.isSafeInteger(build) && build >= 0 ? `${version} build ${build}` : version;
 }
 
-function resolveUpdateDetail(snapshot, key) {
+function resolveResourceDetail(snapshot, key) {
   if (key === "paper") {
     return {
       label: sanitizeAlertText(snapshot.catalog?.paper?.label, "Paper", 48),
@@ -62,7 +64,34 @@ function resolveUpdateDetail(snapshot, key) {
   return null;
 }
 
-function formatAttentionLines(attention) {
+function describeFailure(code) {
+  switch (code) {
+    case "timeout": return "Request timed out";
+    case "network": return "Network request failed";
+    case "dns": return "DNS lookup failed";
+    case "refused": return "Connection refused";
+    case "reset": return "Connection reset";
+    case "cooldown": return "Checks paused after repeated failures";
+    case "metadata": return "No usable version data returned";
+    case 401:
+    case 403: return `Access denied (HTTP ${code})`;
+    case 404: return "Resource not found (HTTP 404)";
+    case 429: return "Rate limited (HTTP 429)";
+    case 502: return "Bad gateway (HTTP 502)";
+    case 503: return "Service unavailable (HTTP 503)";
+    case 408:
+    case 504:
+    case 522:
+    case 524: return `Upstream timeout (HTTP ${code})`;
+    default:
+      if (Number.isInteger(code) && code >= 300 && code <= 599) {
+        return `Request failed (HTTP ${code})`;
+      }
+      return "Version unavailable";
+  }
+}
+
+function formatAttentionLines(attention, maxFailures, maxUpdates) {
   const lines = [];
   if (attention.cleanDataStale) {
     lines.push("- The clean lookup snapshot is missing or older than its configured freshness limit.");
@@ -70,18 +99,27 @@ function formatAttentionLines(attention) {
   if (attention.upstreamOverdue) {
     lines.push("- The scheduled upstream version check is overdue.");
   }
+  const failures = attention.failureDetails ?? [];
   if (attention.upstreamFailureCount > 0) {
-    lines.push(`- ${attention.upstreamFailureCount} upstream check(s) are unavailable or failed.`);
+    const count = attention.upstreamFailureCount;
+    lines.push(`- ${count} upstream ${count === 1 ? "check" : "checks"} failed.`);
+    for (const { label, reason, retained } of failures.slice(0, maxFailures)) {
+      const history = retained ? ` Last known version \`${retained}\`.` : " No previous result.";
+      lines.push(`  - **${label}** — ${reason}.${history}`);
+    }
+    if (failures.length > maxFailures) {
+      lines.push(`  - ${failures.length - maxFailures} additional failure(s) omitted. See \`/lookup latest scope:all\`.`);
+    }
   }
-  if (attention.retainedCount > 0 || attention.staleResourceCount > 0) {
+  if (!failures.length && (attention.retainedCount > 0 || attention.staleResourceCount > 0)) {
     lines.push(
       `- ${Math.max(attention.retainedCount, attention.staleResourceCount)} last-known result(s) are being retained.`,
     );
   }
   if (attention.updateCount > 0) {
-    const updateDetails = Array.isArray(attention.updateDetails) ? attention.updateDetails : [];
+    const updateDetails = (attention.updateDetails ?? []).slice(0, maxUpdates);
     lines.push(`- ${attention.updateCount} tracked update(s) are available:`);
-    for (const update of updateDetails.slice(0, MAX_UPDATE_DETAILS)) {
+    for (const update of updateDetails) {
       lines.push(`  - **${update.label}:** \`${update.current}\` → \`${update.latest}\``);
     }
     if (attention.updateCount > updateDetails.length) {
@@ -94,7 +132,7 @@ function formatAttentionLines(attention) {
 }
 
 function privacyFooter(now) {
-  return `Checked ${discordTimestamp(now)}. Public tracked labels and release versions are shown; resource IDs, URLs, paths, hostnames, channel IDs, and raw errors are omitted.`;
+  return `Checked ${discordTimestamp(now)}. Resource IDs, URLs, paths, hostnames, channel IDs, and raw errors are omitted.`;
 }
 
 export function evaluateAttention(snapshot, options = {}) {
@@ -105,14 +143,25 @@ export function evaluateAttention(snapshot, options = {}) {
   const checkedAt = toTimestamp(snapshot?.checkedAt);
   const versionAttention = getVersionAttentionSummary(snapshot);
   const allUpdateDetails = versionAttention.updateKeys
-    .map((key) => resolveUpdateDetail(snapshot, key))
+    .map((key) => resolveResourceDetail(snapshot, key))
     .filter(Boolean);
   const updateDetails = allUpdateDetails.slice(0, MAX_UPDATE_DETAILS);
+  const staleKeys = new Set(versionAttention.staleKeys);
+  const failureDetails = [...versionAttention.unavailableKeys, ...staleKeys]
+    .sort()
+    .map((key) => {
+      const { label, latest } = resolveResourceDetail(snapshot, key);
+      return {
+        label,
+        reason: describeFailure(snapshot.failureReasons?.get(key)),
+        retained: staleKeys.has(key) ? latest : null,
+      };
+    });
   const checkEnabled = Boolean(snapshot?.checkEnabled);
   const cleanDataStale = generatedAt === null || now - generatedAt > cleanDataMaxAgeMs;
   const upstreamOverdue = checkEnabled && (checkedAt === null || now - checkedAt > upstreamMaxAgeMs);
   const upstreamFailureCount = checkEnabled
-    ? Math.max(Number(snapshot?.errorCount) || 0, versionAttention.unavailableKeys.length)
+    ? Math.max(Number(snapshot?.errorCount) || 0, failureDetails.length)
     : 0;
   const retainedCount = checkEnabled ? Number(snapshot?.retainedCount) || 0 : 0;
   const staleResourceCount = checkEnabled ? versionAttention.staleKeys.length : 0;
@@ -130,6 +179,7 @@ export function evaluateAttention(snapshot, options = {}) {
     cleanDataStale,
     upstreamOverdue,
     upstreamFailureCount,
+    failureDetails,
     retainedCount,
     staleResourceCount,
     updateCount,
@@ -140,12 +190,26 @@ export function evaluateAttention(snapshot, options = {}) {
       cleanDataStale,
       upstreamOverdue,
       upstreamFailureCount,
+      failureDetails,
       retainedCount,
       staleResourceCount,
       updateCount,
       updates: allUpdateDetails,
     }),
   };
+}
+
+function formatAlert(header, attention, now) {
+  let failures = attention.failureDetails?.length ?? 0;
+  let updates = Math.min(attention.updateDetails?.length ?? 0, MAX_UPDATE_DETAILS);
+  // Keep the summary, complete lines and footer even during a widespread outage.
+  while (true) {
+    const details = formatAttentionLines(attention, failures, updates);
+    const message = [...header, ...details, privacyFooter(now)].join("\n");
+    if (message.length <= DISCORD_MESSAGE_LIMIT || (!failures && !updates)) return message;
+    if (updates >= failures) updates--;
+    else failures--;
+  }
 }
 
 export function formatAttentionMessage(attention, { recovery = false, now = Date.now() } = {}) {
@@ -157,9 +221,7 @@ export function formatAttentionMessage(attention, { recovery = false, now = Date
     ].join("\n");
   }
 
-  const lines = ["⚠️ **LookupBot data attention needed**", ...formatAttentionLines(attention)];
-  lines.push(privacyFooter(now));
-  return lines.join("\n");
+  return formatAlert(["⚠️ **LookupBot data attention needed**"], attention, now);
 }
 
 export function formatAttentionTestMessage(attention, { now = Date.now() } = {}) {
@@ -168,11 +230,10 @@ export function formatAttentionTestMessage(attention, { now = Date.now() } = {})
     "Delivery to this private channel is working. This is a manual test, not a new incident.",
   ];
   if (attention.needsAttention) {
-    lines.push("", "**Current data state:**", ...formatAttentionLines(attention));
-  } else {
-    lines.push("", "- Current data checks are healthy.");
+    lines.push("", "**Current data state:**");
+    return formatAlert(lines, attention, now);
   }
-  lines.push(privacyFooter(now));
+  lines.push("", "- Current data checks are healthy.", privacyFooter(now));
   return lines.join("\n");
 }
 

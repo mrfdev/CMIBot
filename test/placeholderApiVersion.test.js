@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildVersionCatalog } from "../scripts/version-catalog.mjs";
+import { evaluateAttention, formatAttentionMessage } from "../src/attentionMonitor.js";
 import { createVersionService, formatLatestVersions, getVersionAttentionSummary } from "../src/versionCatalog.js";
 
 const execFileAsync = promisify(execFile);
@@ -44,6 +45,7 @@ test("PlaceholderAPI CI checks accept release and DEV jars while excluding class
           return Response.json([{ id: catalog.paper.build, channel: "STABLE" }]);
         }
         assert.equal(String(input), installed.versionSource.url);
+        if (build instanceof Error) throw build;
         return Response.json(build);
       },
     });
@@ -62,12 +64,19 @@ test("PlaceholderAPI CI checks accept release and DEV jars while excluding class
     assert.match(formatLatestVersions(snapshot, { id: "cmi", label: "CMI" }, "all"), /2\.12\.4-DEV-270/);
     assert.deepEqual(getVersionAttentionSummary(snapshot).updateKeys, ["plugin:placeholderapi"]);
 
+    build = new DOMException("private request details", "TimeoutError");
+    const timeout = await service.refreshUpstream();
+    const message = formatAttentionMessage(evaluateAttention(timeout));
+    assert.match(message, /PlaceholderAPI.*timed out.*last known.*2\.12\.4-DEV-270/i);
+    assert.doesNotMatch(message, /private request details|ci\.extendedclip|plugin:placeholderapi/);
+
     build = { number: 271, artifacts: classifiers };
     snapshot = await service.refreshUpstream();
     assert.equal(snapshot.errorCount, 1, "Classifier jars must never count as a runnable release");
     assert.equal(snapshot.retainedCount, 1);
     assert.equal(snapshot.plugins.get("placeholderapi").version, "2.12.4-DEV-270");
     assert.equal(snapshot.plugins.get("placeholderapi").stale, true);
+    assert.match(formatAttentionMessage(evaluateAttention(snapshot)), /PlaceholderAPI.*version data/i);
 
     build = { number: 272, artifacts: [{ fileName: "PlaceholderAPI-2.12.4.jar" }] };
     snapshot = await service.refreshUpstream();
@@ -75,6 +84,7 @@ test("PlaceholderAPI CI checks accept release and DEV jars while excluding class
     assert.equal(snapshot.retainedCount, 0);
     assert.equal(snapshot.plugins.get("placeholderapi").version, "2.12.4");
     assert.equal(snapshot.plugins.get("placeholderapi").build, 272);
+    assert.deepEqual(evaluateAttention(snapshot).failureDetails, []);
   } finally {
     service?.stop();
     await service?.flushPersistence();
