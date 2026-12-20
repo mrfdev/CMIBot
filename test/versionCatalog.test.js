@@ -11,7 +11,11 @@ import {
   formatVersionServiceSummary,
   getVersionAttentionSummary,
 } from "../src/versionCatalog.js";
-import { evaluateAttention } from "../src/attentionMonitor.js";
+import {
+  evaluateAttention,
+  formatAttentionMessage,
+  formatAttentionTestMessage,
+} from "../src/attentionMonitor.js";
 
 const PAPER_API_ROOT = "https://fill.papermc.io/v3/projects/paper";
 const SILENT_LOGGER = { info() {}, warn() {}, error() {} };
@@ -132,6 +136,7 @@ function createFetchFixture(t) {
     residenceVersion: "6.0.3.0",
     companionVersion: "1.0.0",
     failures: new Set(),
+    errors: new Map(),
     requests: [],
   };
 
@@ -167,6 +172,7 @@ function createFetchFixture(t) {
       throw new Error(`Unexpected test URL: ${url}`);
     }
 
+    if (state.errors.has(key)) throw state.errors.get(key);
     if (state.failures.has(key) || state.failures.has(url)) {
       throw new Error(`${key} temporarily unavailable`);
     }
@@ -665,7 +671,7 @@ test("primary version refreshes use bounded concurrency", async () => {
   }
 });
 
-async function createPaperFixture(t, versionOptions = {}) {
+async function createPaperFixture(t, versionOptions = {}, dependencies = {}) {
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-paper-stable-"));
   const config = makeNetworkConfig(workspaceRoot);
   Object.assign(config.versions, versionOptions);
@@ -680,7 +686,7 @@ async function createPaperFixture(t, versionOptions = {}) {
   await fs.writeFile(path.join(workspaceRoot, "versions.json"), JSON.stringify(catalog), "utf8");
   const services = [];
   const createService = () => {
-    const service = createVersionService(config, { logger: SILENT_LOGGER });
+    const service = createVersionService(config, { logger: SILENT_LOGGER, ...dependencies });
     services.push(service);
     return service;
   };
@@ -693,6 +699,60 @@ async function createPaperFixture(t, versionOptions = {}) {
   });
   return { workspaceRoot, config, upstream, createService, service: createService() };
 }
+
+test("admin alerts identify the final failed checks without exposing response or request data", async (t) => {
+  const { service, workspaceRoot } = await createPaperFixture(t, { retryMaxAttempts: 3 });
+  const privateText = "https://private.example/token @everyone /private/path";
+  let attempts = 0;
+  globalThis.fetch.mock.mockImplementation(async (input) => {
+    const url = String(input);
+    if (url === PAPER_API_ROOT) return Response.json({ versions: {} });
+    if (url.startsWith(PAPER_API_ROOT)) return new Response(privateText, { status: 522 });
+    if (url.includes("/resources/3742/")) {
+      attempts++;
+      throw new DOMException(privateText, "TimeoutError");
+    }
+    if (url.includes("/resources/87610/")) return Response.json({ name: privateText });
+    return new Response(privateText, { status: 429 });
+  });
+  const snapshot = await service.start();
+  await service.flushPersistence();
+  assert.equal(attempts, 3);
+  assert.equal(snapshot.errorCount, 4);
+  assert.equal(snapshot.retainedCount, 0);
+  const attention = evaluateAttention(snapshot);
+  const options = { now: Date.parse("2026-12-20T07:02:50.215Z") };
+  for (const message of [formatAttentionMessage(attention, options), formatAttentionTestMessage(attention, options)]) {
+    assert.match(message, /Paper.*HTTP 522/);
+    assert.match(message, /CMI\*\*.*timed out/i);
+    assert.match(message, /CMILib.*version data/i);
+    assert.match(message, /CMI-Bungee.*rate limit.*429/i);
+    assert.doesNotMatch(message, /@everyone|private\.example|\/private\/path|token|3742|87610|plugin:|companion:|https?:|last known/i);
+  }
+  assert.doesNotMatch(JSON.stringify(attention), /private\.example|token|@everyone/);
+  const saved = await fs.readFile(path.join(workspaceRoot, "logs/upstream-versions.json"), "utf8");
+  assert.doesNotMatch(saved, /private\.example|token|@everyone|failureReasons/);
+});
+
+test("a retained check reports network errors and cooldowns, then clears on recovery", async (t) => {
+  let now = Date.now();
+  const { service, config, upstream } = await createPaperFixture(t, { circuitFailureThreshold: 1 }, { now: () => now });
+  await service.start();
+  upstream.errors.set("cmi", new TypeError("fetch failed", {
+    cause: { code: "ENOTFOUND", hostname: "private.example" },
+  }));
+  const failed = await service.refreshUpstream();
+  const message = formatAttentionMessage(evaluateAttention(failed));
+  assert.match(message, /CMI\*\*.*DNS lookup failed.*1\.0\.0/);
+  assert.doesNotMatch(message, /private\.example/);
+  upstream.errors.clear();
+  const paused = await service.refreshUpstream();
+  assert.match(formatAttentionMessage(evaluateAttention(paused)), /CMI\*\*.*paused/i);
+  now += config.versions.circuitCooldownMs;
+  const healthy = await service.refreshUpstream();
+  assert.equal(healthy.errorCount, 0);
+  assert.equal(evaluateAttention(healthy).needsAttention, false);
+});
 
 test("latest shows one tracked stable Paper release in every scope without public snapshot details", async (t) => {
   const { service, upstream } = await createPaperFixture(t);

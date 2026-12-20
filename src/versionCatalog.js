@@ -12,6 +12,7 @@ import {
 import {
   createUpstreamResilience,
   parseRetryAfter,
+  upstreamFailureCode,
   UpstreamHttpError,
 } from "./upstreamResilience.js";
 import {
@@ -585,7 +586,7 @@ export function createVersionService(config, dependencies = {}) {
       plugins: new Map(),
       companions: new Map(),
       checkedAt: null,
-      errorCount: 0,
+      failureReasons: new Map(),
     };
   }
 
@@ -777,7 +778,8 @@ export function createVersionService(config, dependencies = {}) {
       plugins: new Map(state.plugins),
       companions: new Map(state.companions),
       checkedAt: state.checkedAt,
-      errorCount: state.errorCount,
+      errorCount: state.failureReasons.size,
+      failureReasons: new Map(state.failureReasons),
       retainedCount: countRetainedUpstreams(state),
       checkEnabled: config.versions.checkEnabled,
     };
@@ -980,7 +982,7 @@ export function createVersionService(config, dependencies = {}) {
         lastSuccessfulCheckAt: checkedAt,
       };
     } else {
-      nextState.errorCount += 1;
+      nextState.failureReasons.set("paper", upstreamFailureCode(paperResult.reason));
       if (
         previousState.paper?.build &&
         matchesTrackedPaper(previousState.paper)
@@ -1002,7 +1004,7 @@ export function createVersionService(config, dependencies = {}) {
           lastSuccessfulCheckAt: checkedAt,
         });
       } else {
-        nextState.errorCount += 1;
+        nextState.failureReasons.set(`plugin:${plugin.id}`, upstreamFailureCode(result.reason));
         const previous = previousState.plugins.get(plugin.id);
         if (previous?.version) {
           nextState.plugins.set(plugin.id, {
@@ -1024,7 +1026,7 @@ export function createVersionService(config, dependencies = {}) {
           lastSuccessfulCheckAt: checkedAt,
         });
       } else {
-        nextState.errorCount += 1;
+        nextState.failureReasons.set(`companion:${companion.id}`, upstreamFailureCode(result.reason));
         const previous = previousState.companions.get(companion.id);
         if (previous?.version) {
           nextState.companions.set(companion.id, {
@@ -1050,9 +1052,9 @@ export function createVersionService(config, dependencies = {}) {
     nextState.checkedAt = checkedAt;
     metrics?.recordUpstream({
       durationMs: performance.now() - startedAt,
-      outcome: nextState.errorCount ? "error" : "success",
+      outcome: nextState.failureReasons.size ? "error" : "success",
       resourceCount: 1 + trackedPlugins.length + trackedCompanions.length,
-      errorCount: nextState.errorCount,
+      errorCount: nextState.failureReasons.size,
       retainedCount: countRetainedUpstreams(nextState),
     });
     return nextState;

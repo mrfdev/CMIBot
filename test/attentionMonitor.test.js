@@ -59,7 +59,7 @@ test("attention messages expose only safe public update labels and versions", ()
   assert.equal(attention.upstreamFailureCount, 2);
   assert.equal(attention.retainedCount, 1);
   assert.equal(attention.updateCount, 1);
-  assert.match(message, /2 upstream check\(s\)/);
+  assert.match(message, /2 upstream checks failed/);
   assert.match(message, /Public Plugin ＠everyone name/);
   assert.match(message, /`0\.9\.0` → `1\.0\.0`/);
   assert.doesNotMatch(
@@ -215,6 +215,61 @@ test("a different update set sends a fresh alert even when the count is unchange
   assert.equal(messages.length, 2);
   assert.match(messages[0], /First Plugin/);
   assert.match(messages[1], /Second Plugin/);
+});
+
+test("changed sources and reasons alert again while identical failures stay quiet", async () => {
+  const now = Date.parse("2026-08-27T12:00:00.000Z");
+  const snapshot = makeSnapshot(now);
+  snapshot.checkEnabled = true;
+  snapshot.checkedAt = snapshot.catalog.generatedAt;
+  snapshot.paper = { ...snapshot.catalog.paper };
+  snapshot.catalog.plugins = [{ id: "p", label: "Example", version: "1", resourceId: 1 }];
+  snapshot.errorCount = 1;
+  snapshot.failureReasons = new Map([["plugin:p", "timeout"]]);
+  const messages = [];
+  const monitor = createAttentionMonitor(
+    { discord: { adminAlertChannelId: "private" }, versions: { checkIntervalMs: 1 } },
+    { getSnapshot: () => snapshot },
+    { now: () => now, sendMessage: async (message) => messages.push(message), logger: { info() {} } },
+  );
+  assert.equal((await monitor.checkNow()).status, "alerted");
+  assert.equal((await monitor.checkNow()).status, "unchanged");
+  snapshot.failureReasons.set("plugin:p", "network");
+  assert.equal((await monitor.checkNow()).status, "alerted");
+  snapshot.plugins.set("p", { version: "1" });
+  snapshot.paper = null;
+  snapshot.failureReasons = new Map([["paper", "network"]]);
+  assert.equal((await monitor.checkNow()).status, "alerted");
+  assert.match(messages[0], /Example.*timed out/i);
+  assert.match(messages[1], /Example.*network/i);
+  assert.match(messages[2], /Paper.*network/i);
+  snapshot.paper = { ...snapshot.catalog.paper };
+  snapshot.failureReasons.clear();
+  snapshot.errorCount = 0;
+  assert.equal((await monitor.checkNow()).status, "recovered");
+  assert.equal((await monitor.checkNow()).status, "healthy");
+});
+
+test("a widespread outage with pending updates fits in one private Discord message", () => {
+  const snapshot = makeSnapshot(Date.now());
+  snapshot.checkEnabled = true;
+  snapshot.checkedAt = snapshot.catalog.generatedAt;
+  snapshot.paper = { ...snapshot.catalog.paper };
+  snapshot.catalog.plugins = Array.from({ length: 40 }, (_, i) => ({
+    id: String(i), label: "Plugin " + i + "X".repeat(45), version: "1".repeat(48), resourceId: i + 1,
+  }));
+  for (const { id } of snapshot.catalog.plugins) {
+    snapshot.plugins.set(id, { version: "2".repeat(48), stale: true, build: Number.MAX_SAFE_INTEGER });
+  }
+  snapshot.errorCount = snapshot.retainedCount = snapshot.plugins.size;
+  const attention = evaluateAttention(snapshot);
+  for (const message of [formatAttentionMessage(attention), formatAttentionTestMessage(attention)]) {
+    assert.ok(message.length <= 2_000);
+    assert.match(message, /40 upstream check/);
+    assert.match(message, /40 tracked update/);
+    assert.match(message, /additional .*omitted/);
+    assert.match(message, /raw errors are omitted/);
+  }
 });
 
 test("large update sets stay within one Discord message and direct admins to the full list", () => {

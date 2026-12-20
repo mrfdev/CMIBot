@@ -392,7 +392,9 @@ Reload reports are private. If the global per-plugin breakdown exceeds one Disco
 
 ## Admin Data Alerts
 
-Aggregate alerts are disabled unless `DISCORD_ADMIN_ALERT_CHANNEL_ID` names a text channel in the configured guild. When enabled, the bot checks for stale clean data, overdue or failed upstream checks, retained last-known results, and tracked updates. Update alerts name the public tracked resources and show their clean-snapshot-to-upstream version transitions. Unchanged alerts are deduplicated until the reminder interval, and recovery is announced once. Alert text and logs omit resource IDs, URLs, paths, hostnames, channel IDs, and raw errors. Admins can use `/lookup alerts-test` to send a clearly marked delivery test that also summarizes the current data state without changing incident or recovery deduplication.
+Aggregate alerts are disabled unless `DISCORD_ADMIN_ALERT_CHANNEL_ID` names a text channel in the configured guild. When enabled, the bot checks for stale clean data, overdue or failed upstream checks, retained last-known results, and tracked updates. Update alerts name the public tracked resources and show their clean-snapshot-to-upstream version transitions.
+
+When a check fails after its retries, the alert names the affected resource, gives a short reason such as a timeout or HTTP status, and shows its last known version if available. A change in the affected resource or reason triggers a new alert even if the failure count stays the same. Unchanged alerts are deduplicated until the reminder interval, and recovery is announced once. Alert text and logs omit resource IDs, URLs, paths, hostnames, channel IDs, and raw errors. Admins can use `/lookup alerts-test` to send a clearly marked delivery test that also summarizes the current data state without changing incident or recovery deduplication.
 
 ## Health Output
 
