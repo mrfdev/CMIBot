@@ -40,7 +40,9 @@ test("Jenkins timeouts fall back to the official version indexes without using M
   let dev = "2.12.4-DEV-271";
   let release = "2.12.3";
   let badMetadata = false;
+  let extra = "";
   let recovered = false;
+  let delayed = false;
   const service = createVersionService({
     workspaceRoot,
     versions: {
@@ -56,6 +58,7 @@ test("Jenkins timeouts fall back to the official version indexes without using M
       if (url.startsWith("https://fill.papermc.io/")) return Response.json([{ id: catalog.paper.build, channel: "STABLE" }]);
       requests.push(url);
       if (url === plugin.versionSource.url) {
+        if (delayed) return Response.json({ number: 270, artifacts: [{ fileName: "PlaceholderAPI-2.12.4-DEV-270.jar" }] });
         return recovered
           ? Response.json({ number: 272, artifacts: [{ fileName: "PlaceholderAPI-2.12.4.jar" }] })
           : new Response(null, { status: 522 });
@@ -64,7 +67,7 @@ test("Jenkins timeouts fall back to the official version indexes without using M
       return new Response(`${badMetadata && version === dev ? "<html><latest>9.9.9-DEV-999</latest><version>9.9.9-DEV-999</version>" : ""}
         <metadata><groupId>me.clip</groupId><artifactId>placeholderapi</artifactId>
         <versioning><latest>${version}</latest><release>${version}</release>
-        <versions><version>${version}</version></versions></versioning></metadata>`);
+        <versions><version>${version}</version>${version === dev ? extra : ""}</versions></versioning></metadata>`);
     },
   });
   t.after(async () => {
@@ -82,6 +85,10 @@ test("Jenkins timeouts fall back to the official version indexes without using M
     "https://repo.helpch.at/releases/me/clip/placeholderapi/maven-metadata.xml",
     "https://repo.helpch.at/snapshots/me/clip/placeholderapi/maven-metadata.xml",
   ]);
+  delayed = true;
+  const lagging = await service.refreshUpstream();
+  assert.equal(lagging.plugins.get("placeholderapi").build, 271);
+  delayed = false;
   dev = "2.12.4-DEV-269";
   const behind = await service.refreshUpstream();
   assert.equal(behind.failureReasons.get("plugin:placeholderapi"), 522);
@@ -92,6 +99,14 @@ test("Jenkins timeouts fall back to the official version indexes without using M
   assert.equal(spoofed.plugins.get("placeholderapi").build, 271);
   assert.equal(spoofed.plugins.get("placeholderapi").stale, true);
   badMetadata = false;
+  for (extra of ["<version>2.12.4-DEV-280</version>", "</versions><versions><version>2.12.3-DEV-269</version>"]) {
+    dev = "2.12.4-DEV-272";
+    const conflicting = await service.refreshUpstream();
+    assert.equal(conflicting.plugins.get("placeholderapi").build, 271);
+    assert.equal(conflicting.plugins.get("placeholderapi").stale, true);
+  }
+  dev = "2.12.4-DEV-269";
+  extra = "";
   time += 300_000;
   release = "2.12.4";
   const stable = await service.refreshUpstream();

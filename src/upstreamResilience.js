@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 const TEMPORARY_HTTP_STATUSES = new Set([408, 425, 429]);
 const MAX_TRACKED_CIRCUITS = 256;
 const REQUEST_GAP_MS = new Map([["spiget", 250], ["spigot", 1_000], ["zrips", 250], ["helpchat", 1_000]]);
@@ -18,8 +20,8 @@ export function upstreamProvider(url) {
   return PROVIDERS.get(host) ?? host;
 }
 
-function defaultSleep(delayMs) {
-  return new Promise((resolve) => setTimeout(resolve, delayMs));
+function defaultSleep(delayMs, signal) {
+  return delay(delayMs, undefined, { signal });
 }
 
 function normalizePositiveInteger(value, fallback, maximum = Number.MAX_SAFE_INTEGER) {
@@ -129,6 +131,33 @@ export function upstreamFailureCode(error) {
     return "network";
   }
   return "metadata";
+}
+
+export function describeFailure(code) {
+  switch (code) {
+    case "timeout": return "Request timed out";
+    case "network": return "Network request failed";
+    case "dns": return "DNS lookup failed";
+    case "refused": return "Connection refused";
+    case "reset": return "Connection reset";
+    case "cooldown": return "Checks paused after repeated failures";
+    case "metadata": return "No usable version data returned";
+    case 401:
+    case 403: return `Access denied (HTTP ${code})`;
+    case 404: return "Resource not found (HTTP 404)";
+    case 429: return "Rate limited (HTTP 429)";
+    case 502: return "Bad gateway (HTTP 502)";
+    case 503: return "Service unavailable (HTTP 503)";
+    case 408:
+    case 504:
+    case 522:
+    case 524: return `Upstream timeout (HTTP ${code})`;
+    default:
+      if (Number.isInteger(code) && code >= 300 && code <= 599) {
+        return `Request failed (HTTP ${code})`;
+      }
+      return "Version unavailable";
+  }
 }
 
 function retryReason(error) {
@@ -260,7 +289,8 @@ export function createUpstreamResilience(options = {}) {
     return Math.min(maxDelayMs, jitteredDelay);
   }
 
-  async function run(key, operation, provider, singleAttempt) {
+  async function run(key, operation, provider, { singleAttempt, signal, resource = key }) {
+    signal?.throwIfAborted();
     const pause = pauses.get(provider);
     if (pause?.until > now()) {
       if (pause.status === null) throw new UpstreamCircuitOpenError();
@@ -277,7 +307,7 @@ export function createUpstreamResilience(options = {}) {
         const gap = REQUEST_GAP_MS.get(provider);
         if (gap) {
           const wait = (nextRequestAt.get(provider) ?? 0) - now();
-          if (wait > 0) await sleep(wait);
+          if (wait > 0) await sleep(wait, signal);
           nextRequestAt.set(provider, Number(now()) + gap);
         }
         const result = await operation({ attempt });
@@ -285,6 +315,10 @@ export function createUpstreamResilience(options = {}) {
         recordSuccess(circuit);
         return result;
       } catch (error) {
+        if (signal?.aborted) {
+          recordTemporaryFailure(circuit);
+          throw signal.reason;
+        }
         // A provider's minimum wait takes precedence over our local retry budget.
         // Defer the check instead of blocking startup or retrying too soon.
         if (error instanceof UpstreamHttpError && (error.status === 429 || error.retryAfterMs > 0)) {
@@ -306,10 +340,10 @@ export function createUpstreamResilience(options = {}) {
           if (sharedSite) {
             const previous = recentFailure.get(provider);
             const until = Number(now()) + cooldownMs;
-            if (previous?.until > now() && previous.key !== key) {
+            if (previous?.until > now() && previous.resource !== resource) {
               pauseProvider(provider, null, until);
             }
-            recentFailure.set(provider, { key, until });
+            recentFailure.set(provider, { resource, until });
           }
           recordTemporaryFailure(circuit);
           throw error;
@@ -324,7 +358,7 @@ export function createUpstreamResilience(options = {}) {
           ...(Number.isSafeInteger(error?.status) ? { statusCode: error.status } : {}),
         });
         if (delayMs > 0) {
-          await sleep(delayMs);
+          await sleep(delayMs, signal);
         }
       }
     }
@@ -332,11 +366,12 @@ export function createUpstreamResilience(options = {}) {
     throw new Error("Upstream retry loop ended unexpectedly.");
   }
 
-  async function execute(key, operation, { provider, singleAttempt = false } = {}) {
-    if (!provider) return run(key, operation, key, singleAttempt);
+  async function execute(key, operation, options = {}) {
+    const { provider } = options;
+    if (!provider) return run(key, operation, key, options);
     // Let a response establish a site-wide pause before starting the next request.
     const previous = pending.get(provider) ?? Promise.resolve();
-    const task = previous.catch(() => {}).then(() => run(key, operation, provider, singleAttempt));
+    const task = previous.catch(() => {}).then(() => run(key, operation, provider, options));
     pending.set(provider, task);
     try {
       return await task;

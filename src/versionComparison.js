@@ -1,9 +1,6 @@
-const DEV_BUILD = /^(\d+(?:\.\d+)+)-DEV-\d+$/i;
+export const PLACEHOLDER_DEV = /^(\d+(?:\.\d+)+)-DEV-([1-9]\d*)$/;
 
 export function compareVersions(left, right) {
-  // A final release replaces the numbered Jenkins builds for that release.
-  if (String(left).match(DEV_BUILD)?.[1] === String(right)) return -1;
-  if (String(right).match(DEV_BUILD)?.[1] === String(left)) return 1;
   const toParts = (value) =>
     String(value)
       .split(/[.-]/)
@@ -26,8 +23,23 @@ export function compareVersions(left, right) {
   return 0;
 }
 
+export function comparePluginVersions(id, left, right) {
+  if (id === "placeholderapi") {
+    // A final release supersedes all of its numbered development builds.
+    const a = String(left).match(PLACEHOLDER_DEV);
+    const b = String(right).match(PLACEHOLDER_DEV);
+    if (a || b) {
+      const base = compareVersions(a?.[1] ?? left, b?.[1] ?? right);
+      if (base) return base;
+      if (!a || !b) return a ? -1 : 1;
+      return Number(a[2]) - Number(b[2]);
+    }
+  }
+  return compareVersions(left, right);
+}
+
 export function comparePluginRelease(plugin, upstream) {
-  const versionComparison = compareVersions(plugin.version, upstream.version);
+  const versionComparison = comparePluginVersions(plugin.id, plugin.version, upstream.version);
   if (versionComparison !== 0) {
     return versionComparison;
   }

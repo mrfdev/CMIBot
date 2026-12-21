@@ -140,11 +140,14 @@ function createFetchFixture(t) {
     errors: new Map(),
     spigot: new Map(),
     requests: [],
+    respond: () => null,
   };
 
   t.mock.method(globalThis, "fetch", async (input) => {
     const url = String(input);
     state.requests.push(url);
+    const response = state.respond(url);
+    if (response) return response;
     let key;
     let body;
 
@@ -747,10 +750,28 @@ test("a failed primary gets one bounded Spigot check and cannot erase a newer kn
   assert.deepEqual(getVersionAttentionSummary(stale).updateKeys, ["plugin:cmi"]);
   assert.equal(upstream.requests.filter((url) => url.startsWith(SPIGOT_RESOURCE)).length, 2);
 
+  upstream.cmiVersion = "0.9.9-beta";
+  const regression = await restarted.refreshUpstream();
+  assert.equal(regression.plugins.get("cmi").version, "1.1.0");
+  assert.equal(regression.plugins.get("cmi").stale, true);
+
   upstream.cmiVersion = "1.2.0";
   const recovered = await restarted.refreshUpstream();
   assert.equal(recovered.plugins.get("cmi").version, "1.2.0");
   assert.equal(recovered.errorCount, 0);
+});
+
+test("a failed cross-check cannot regress a matching Spigot confirmation to a lagging feed", async (t) => {
+  const { service, upstream } = await createPaperFixture(t);
+  upstream.cmiVersion = "0.9.9";
+  upstream.spigot.set(3742, { id: 3742, current_version: "1.0.0" });
+  const first = await service.start();
+  assert.match(formatLatestVersions(first, { id: "cmi", label: "CMI" }), /via Spigot.*lag/i);
+  upstream.spigot.set(3742, new Response(null, { status: 503 }));
+  const next = await service.refreshUpstream();
+  assert.equal(next.plugins.get("cmi").version, "1.0.0");
+  assert.equal(next.plugins.get("cmi").stale, true);
+  assert.equal(next.failureReasons.get("plugin:cmi"), 503);
 });
 
 test("wrong, unsafe or oversized Spigot responses cannot replace a verified release or hide an outage", async (t) => {
@@ -783,17 +804,14 @@ test("Spiget rate limits cover other plugins, reloads and release notes until Re
   upstream.cmiVersion = "1.1.0";
   await service.start();
   const requests = [];
-  globalThis.fetch.mock.mockImplementation(async (input) => {
+  upstream.paperBuild = 88;
+  upstream.respond = (input) => {
     if (input.startsWith("https://api.spiget.org/")) {
       requests.push(input);
       if (requests.length === 1) return new Response(null, { status: 429, headers: { "Retry-After": "120" } });
       return Response.json({ name: "1.2.0" });
     }
-    if (input === PAPER_API_ROOT) return Response.json({ versions: {} });
-    if (input.startsWith(PAPER_API_ROOT)) return Response.json([{ id: 88, channel: "STABLE" }]);
-    if (input.startsWith("https://example.test/")) return new Response("file=CMIB1.0.0.jar");
-    return new Response(null, { status: 404 });
-  });
+  };
   const partial = await service.refreshUpstream();
   assert.equal(partial.paper.build, 88);
   assert.equal(partial.retainedCount, 2);
@@ -809,19 +827,16 @@ test("Spiget rate limits cover other plugins, reloads and release notes until Re
 
 test("a server's Retry-After survives restart without storing a URL or error body", async (t) => {
   let time = Date.now();
-  const { service, createService, workspaceRoot } = await createPaperFixture(t, {}, {
+  const { service, upstream, createService, workspaceRoot } = await createPaperFixture(t, {}, {
     now: () => time, sleep: async (ms) => { time += ms; },
   });
   let calls = 0;
-  globalThis.fetch.mock.mockImplementation(async (url) => {
-    if (url === PAPER_API_ROOT) return Response.json({ versions: {} });
-    if (url.startsWith(PAPER_API_ROOT)) {
+  upstream.paperBuild = 89;
+  upstream.respond = (url) => {
+    if (url.startsWith(PAPER_API_ROOT + "/versions/")) {
       if (++calls === 1) return new Response("private token", { status: 503, headers: { "Retry-After": "600" } });
-      return Response.json([{ id: 89, channel: "STABLE" }]);
     }
-    if (url.startsWith("https://example.test/")) return new Response("file=CMIB1.0.0.jar");
-    return Response.json({ name: "1.0.0" });
-  });
+  };
   const first = await service.start();
   assert.equal(first.failureReasons.get("paper"), 503);
   service.stop();
@@ -836,22 +851,31 @@ test("a server's Retry-After survives restart without storing a URL or error bod
   assert.equal((await restarted.refreshUpstream()).paper.build, 89);
 });
 
+test("two failed endpoints of one plugin cannot pause an unrelated plugin", async (t) => {
+  const { service, upstream } = await createPaperFixture(t);
+  upstream.cmilibVersion = "1.1.0";
+  await service.start();
+  upstream.errors.set("cmilib", new TypeError("fetch failed"));
+  await service.refreshUpstream();
+  await service.getVersionChanges({ id: "cmi", label: "CMI" });
+  assert.ok(upstream.requests.some((url) => url.includes("/resources/87610/updates")));
+  upstream.cmiVersion = "1.2.0";
+  const refreshed = await service.refreshUpstream();
+  assert.equal(refreshed.plugins.get("cmi").version, "1.2.0");
+});
+
 test("a rate limit encountered by an on-demand changelog persists before the next scan", async (t) => {
   const { service, upstream, createService } = await createPaperFixture(t);
   upstream.cmiVersion = "1.1.0";
   await service.start();
   await service.flushPersistence();
   let hits = 0;
-  globalThis.fetch.mock.mockImplementation(async (url) => {
+  upstream.respond = (url) => {
     if (url.startsWith("https://api.spiget.org/")) {
       hits++;
       return new Response(null, { status: 429, headers: { "Retry-After": "600" } });
     }
-    if (url === PAPER_API_ROOT) return Response.json({ versions: {} });
-    if (url.startsWith(PAPER_API_ROOT)) return Response.json([{ id: 87, channel: "STABLE" }]);
-    if (url.startsWith("https://example.test/")) return new Response("file=CMIB1.0.0.jar");
-    return new Response(null, { status: 404 });
-  });
+  };
   await service.getVersionChanges({ id: "cmi", label: "CMI" });
   assert.equal(hits, 1);
   service.stop();
@@ -859,6 +883,42 @@ test("a rate limit encountered by an on-demand changelog persists before the nex
   const snapshot = await createService().start();
   assert.equal(hits, 1);
   assert.equal(snapshot.failureReasons.get("plugin:cmi"), 429);
+});
+
+test("startup budgets slow checks and lets unrelated providers through while Spiget waits", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { promise: waiting, resolve: started } = Promise.withResolvers();
+  const calls = [];
+  let slow = true;
+  const { service, workspaceRoot } = await createPaperFixture(t, { requestTimeoutMs: 60_000, retryMaxAttempts: 3 }, {
+    async fetch(input, { signal }) {
+      calls.push(input);
+      if (input === PAPER_API_ROOT) return Response.json({ versions: {} });
+      if (input.startsWith(PAPER_API_ROOT)) return Response.json([{ id: 87, channel: "STABLE" }]);
+      if (input.startsWith("https://example.test/")) return new Response("file=CMIB1.0.0.jar");
+      if (!slow) return Response.json({ name: "1.0.0" });
+      started();
+      return new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  const file = path.join(workspaceRoot, "versions.json");
+  const catalog = JSON.parse(await fs.readFile(file, "utf8"));
+  for (let index = 0; index < 6; index++) {
+    catalog.plugins.push({ id: `other-${index}`, label: "Other", resourceId: 100 + index, version: "1.0.0" });
+  }
+  await fs.writeFile(file, JSON.stringify(catalog));
+  const loading = service.start();
+  await waiting;
+  t.mock.timers.tick(35_000);
+  const snapshot = await loading;
+  assert.equal(snapshot.companions.get("cmi-bungee").version, "1.0.0");
+  assert.equal(snapshot.failureReasons.get("plugin:cmi"), "timeout");
+  assert.equal(calls.filter((url) => url.includes("spiget.org")).length, 1);
+  assert.equal(calls.filter((url) => url.startsWith(SPIGOT_RESOURCE)).length, 0);
+  slow = false;
+  assert.equal((await service.refreshUpstream()).errorCount, 0);
 });
 
 test("one delayed recovery checks only temporary failures and keeps the full scan timestamp", async (t) => {
@@ -887,6 +947,52 @@ test("one delayed recovery checks only temporary failures and keeps the full sca
   await new Promise(setImmediate);
   assert.equal(upstream.requests.length, 1);
   assert.match(upstream.requests[0], /companions/);
+});
+
+test("overlapping recovery and reload share the pending request for the same resource", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { service, upstream } = await createPaperFixture(t, { checkIntervalMs: 43_200_000 });
+  upstream.errors.set("companion", new TypeError("fetch failed"));
+  await service.start();
+  upstream.errors.clear();
+  const waiting = Promise.withResolvers();
+  const reloadStarted = Promise.withResolvers();
+  let hits = 0;
+  upstream.respond = (url) => {
+    if (url.includes("/companions?")) {
+      if (++hits === 1) return waiting.promise;
+      return new Response("file=CMIB1.1.0.jar");
+    }
+    if (url.startsWith(PAPER_API_ROOT)) reloadStarted.resolve();
+  };
+  t.mock.timers.tick(900_000);
+  await new Promise(setImmediate);
+  const reload = service.reload();
+  await reloadStarted.promise;
+  waiting.resolve(new Response("file=CMIB1.1.0.jar"));
+  const updated = await reload;
+  assert.equal(hits, 1);
+  assert.equal(updated.companions.get("cmi-bungee").version, "1.1.0");
+});
+
+test("a temporary Paper preview failure recovers without alerting or querying stable again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { service, upstream } = await createPaperFixture(t, { checkIntervalMs: 43_200_000 });
+  upstream.errors.set("paper-versions", new DOMException("timed out", "TimeoutError"));
+  const initial = await service.start();
+  assert.equal(evaluateAttention(initial).needsAttention, false);
+  upstream.requests.length = 0;
+  upstream.errors.clear();
+  upstream.paperVersions["26.4"] = ["26.4.1"];
+  upstream.paperBuildsByVersion["26.4.1"] = [makePaperBuild("26.4.1", 81, "ALPHA")];
+  t.mock.timers.tick(900_000);
+  await new Promise(setImmediate);
+  await service.flushPersistence();
+  const next = service.getSnapshot();
+  assert.equal(next.paperNext?.build, 81);
+  assert.equal(next.paper.version, "26.3");
+  assert.equal(evaluateAttention(next).needsAttention, false);
+  assert.deepEqual(upstream.requests, [PAPER_API_ROOT, PAPER_API_ROOT + "/versions/26.4.1/builds"]);
 });
 
 test("recovery never spins during an outage and is cancelled by a healthy reload or shutdown", async (t) => {

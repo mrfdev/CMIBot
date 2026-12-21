@@ -309,15 +309,15 @@ Most tracked Spigot resource versions are checked through the public Spiget API.
 
 ### Fallbacks and request limits
 
-Ordinary `/lookup latest` replies read the current snapshot. The bot checks alternate sources only when needed during a refresh. Private results identify the backup used.
+Ordinary `/lookup latest` replies read the current snapshot. The bot checks alternate sources only when needed during a refresh. Private replies show which backup answered and why it was needed. Overlapping refreshes share identical requests while they are in progress.
 
 - If Spiget or the Residence listing fails or falls behind a known numeric release, the bot makes one request to Spigot's resource API. It requires the exact resource ID and a numeric version at least as recent as the known release. An older listing cannot erase a previously detected pending update.
-- If PlaceholderAPI's Jenkins server is unreachable, the bot compares HelpChat's official Maven development and release indexes. Only development versions with an explicit build suffix supply a build number. A final version supersedes its same-version development builds. A missing or inconsistent index leaves the original failure visible. The bot uses Maven only for version metadata. Jenkins remains the source of the runnable plugin JAR.
+- If PlaceholderAPI's Jenkins server is unreachable or falls behind a confirmed build, the bot compares HelpChat's official Maven development and release indexes. Only development versions with an explicit build suffix supply a build number. A final version supersedes its same-version development builds. A missing or inconsistent index leaves the original failure visible. The bot uses Maven only for version metadata. Jenkins remains the source of the runnable plugin JAR.
 - If a current version cannot be established, the bot marks the last successful result as last known or reports the resource as unavailable. Paper keeps the exact build, channel and validated JAR link. The preview never replaces stable Paper. Cached results and active provider pauses survive restarts in the ignored `VERSION_STATE_PATH` file.
 
 Version checks and on-demand release notes share a queue per site. The bot spaces requests to Spiget and Zrips by at least 250 ms and requests to Spigot and HelpChat by at least one second. A rate limit pauses that site for the server's `Retry-After` period, or the configured cooldown if no delay was supplied. The local retry cap never shortens a server-requested wait. Two consecutive temporary failures for distinct resources on a shared site also pause that site.
 
-Other transient errors use bounded backoff with jitter. Shared-site timeouts move on immediately, and repeated failed checks open a per-resource circuit. Fifteen minutes after a scan with temporary failures, the bot makes one recovery pass for those resources only. It still honors provider pauses. A healthy reload cancels the follow-up, and a failed follow-up waits for the next regular scan. A partial recovery leaves the full scan timestamp intact.
+Startup allows 35 seconds for network checks so the bot can connect even during an outage. Other transient errors use bounded backoff with jitter. Shared-site timeouts move on immediately, and repeated failed checks open a per-resource circuit. Fifteen minutes after a scan with temporary failures, the bot makes one recovery pass for those resources only, including a failed preview check. It still honors provider pauses. A healthy reload cancels the follow-up, and a failed follow-up waits for the next regular scan. A partial recovery leaves the full scan timestamp intact.
 
 Version controls:
 
