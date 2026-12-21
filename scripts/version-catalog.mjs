@@ -56,15 +56,24 @@ function readTopLevelYamlValue(yaml, key) {
   return match ? unquote(match[1]) : "";
 }
 
-async function readPluginMetadata(jarPath) {
+export async function readPluginMetadata(jarPath, { strict = false } = {}) {
   const { stdout } = await execFileAsync("unzip", ["-p", jarPath, "plugin.yml"], {
     encoding: "utf8",
     maxBuffer: 2 * 1024 * 1024,
+    timeout: 10_000,
   });
 
+  if (strict) {
+    for (const key of ["name", "version", "main"]) {
+      if (stdout.match(new RegExp(`^${key}:`, "gmi"))?.length !== 1) {
+        throw new Error("Missing or duplicate plugin identity.");
+      }
+    }
+  }
   return {
     name: readTopLevelYamlValue(stdout, "name"),
     version: readTopLevelYamlValue(stdout, "version"),
+    main: readTopLevelYamlValue(stdout, "main"),
     website: readTopLevelYamlValue(stdout, "website"),
   };
 }

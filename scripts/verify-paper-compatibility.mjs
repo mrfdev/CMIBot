@@ -71,7 +71,7 @@ async function verifyPluginMetadata(compatibility) {
   );
 }
 
-async function verifyServer(serverDirectory, compatibility, { requireApi }) {
+export async function verifyServer(serverDirectory, compatibility, { requireApi }) {
   const configPath = path.join(serverDirectory, "paperscript", "config.json");
   const statePath = path.join(serverDirectory, "paperscript", "state.json");
   const paperScriptPath = path.join(serverDirectory, "paperscript", "paperscript.py");
@@ -191,4 +191,4 @@ async function main() {
   console.log(`[paper-check] PaperScript source commit ${compatibility.paperScriptCommit}.`);
 }
 
-await main();
+if (import.meta.main) await main();
