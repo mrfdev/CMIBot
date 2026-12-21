@@ -1,4 +1,5 @@
 import { serviceLogger } from "./logger.js";
+import { describeFailure } from "./upstreamResilience.js";
 import { getVersionAttentionSummary } from "./versionCatalog.js";
 
 const MAX_UPDATE_DETAILS = 6;
@@ -62,33 +63,6 @@ function resolveResourceDetail(snapshot, key) {
     };
   }
   return null;
-}
-
-function describeFailure(code) {
-  switch (code) {
-    case "timeout": return "Request timed out";
-    case "network": return "Network request failed";
-    case "dns": return "DNS lookup failed";
-    case "refused": return "Connection refused";
-    case "reset": return "Connection reset";
-    case "cooldown": return "Checks paused after repeated failures";
-    case "metadata": return "No usable version data returned";
-    case 401:
-    case 403: return `Access denied (HTTP ${code})`;
-    case 404: return "Resource not found (HTTP 404)";
-    case 429: return "Rate limited (HTTP 429)";
-    case 502: return "Bad gateway (HTTP 502)";
-    case 503: return "Service unavailable (HTTP 503)";
-    case 408:
-    case 504:
-    case 522:
-    case 524: return `Upstream timeout (HTTP ${code})`;
-    default:
-      if (Number.isInteger(code) && code >= 300 && code <= 599) {
-        return `Request failed (HTTP ${code})`;
-      }
-      return "Version unavailable";
-  }
 }
 
 function formatAttentionLines(attention, maxFailures, maxUpdates) {

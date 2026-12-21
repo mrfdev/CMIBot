@@ -8,6 +8,7 @@ import {
 } from "./upstreamResilience.js";
 import {
   comparePluginRelease,
+  comparePluginVersions,
   compareVersions,
   formatPluginRelease,
 } from "./versionComparison.js";
@@ -172,11 +173,11 @@ function extractVersion(value) {
   return String(value ?? "").match(/\d+(?:\.\d+)+(?:[-+][a-z0-9.-]+)?/i)?.[0] ?? "";
 }
 
-function releaseIsWithinRange(version, currentVersion, latestVersion) {
+function releaseIsWithinRange(version, resource) {
   return (
     version &&
-    compareVersions(version, currentVersion) > 0 &&
-    compareVersions(version, latestVersion) <= 0
+    comparePluginVersions(resource.id, version, resource.catalogEntry.version) > 0 &&
+    comparePluginVersions(resource.id, version, resource.upstream.version) <= 0
   );
 }
 
@@ -302,7 +303,7 @@ function parseSpigetUpdates(payload, resource) {
   for (const update of payload) {
     const version = extractVersion(update?.title);
     if (
-      !releaseIsWithinRange(version, resource.catalogEntry.version, resource.upstream.version) ||
+      !releaseIsWithinRange(version, resource) ||
       seenVersions.has(version)
     ) {
       continue;
@@ -330,11 +331,7 @@ function parseLuckPermsChanges(payload, resource) {
   }
   return payload.changeLog
     .filter((entry) =>
-      releaseIsWithinRange(
-        String(entry?.version ?? ""),
-        resource.catalogEntry.version,
-        resource.upstream.version,
-      ),
+      releaseIsWithinRange(String(entry?.version ?? ""), resource),
     )
     .slice(0, MAX_RELEASES_PER_RESOURCE)
     .map((entry) => {
@@ -359,7 +356,7 @@ function parseGithubReleases(payload, resource, repository) {
   const releases = [];
   for (const release of payload) {
     const version = extractVersion(release?.tag_name || release?.name);
-    if (!releaseIsWithinRange(version, resource.catalogEntry.version, resource.upstream.version)) {
+    if (!releaseIsWithinRange(version, resource)) {
       continue;
     }
     const tag = String(release?.tag_name ?? "");
@@ -373,7 +370,7 @@ function parseGithubReleases(payload, resource, repository) {
     });
   }
   return releases
-    .sort((left, right) => compareVersions(right.version, left.version))
+    .sort((left, right) => comparePluginVersions(resource.id, right.version, left.version))
     .slice(0, MAX_RELEASES_PER_RESOURCE);
 }
 
@@ -469,7 +466,7 @@ export function createVersionChangesService(config, dependencies = {}) {
     metrics: dependencies.metrics,
   });
 
-  async function fetchJson(resourceKey, url) {
+  async function fetchJson(resourceKey, url, resource) {
     return resilience.execute(`release-notes:${resourceKey}`, async () => {
       const response = await fetchImplementation(url, {
         headers: {
@@ -489,7 +486,7 @@ export function createVersionChangesService(config, dependencies = {}) {
         label: "Release metadata",
         maxBytes: MAX_UPSTREAM_RESPONSE_BYTES,
       });
-    }, { provider: upstreamProvider(url) });
+    }, { provider: upstreamProvider(url), resource });
   }
 
   async function loadProvider(resource) {
@@ -509,7 +506,7 @@ export function createVersionChangesService(config, dependencies = {}) {
       url.searchParams.set("size", "50");
       url.searchParams.set("sort", "-date");
       url.searchParams.set("cacheBust", `${Number(now())}-${requestSequence}`);
-      const payload = await fetchJson(`spiget:${resource.id}`, url.toString());
+      const payload = await fetchJson(`spiget:${resource.id}`, url.toString(), `plugin:${resource.id}`);
       return parseSpigetUpdates(payload, resource);
     }
 

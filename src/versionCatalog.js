@@ -6,11 +6,14 @@ import { validateVersionCatalog } from "./startupValidation.js";
 import { createVersionChangesService } from "./versionChanges.js";
 import {
   comparePluginRelease,
+  comparePluginVersions,
   compareVersions,
   formatPluginRelease,
+  PLACEHOLDER_DEV,
 } from "./versionComparison.js";
 import {
   createUpstreamResilience,
+  describeFailure,
   isRetryableFailureCode,
   parseRetryAfter,
   upstreamFailureCode,
@@ -31,7 +34,6 @@ import {
 const SPIGET_API_ROOT = "https://api.spiget.org/v2";
 const SPIGOT_RESOURCE = "https://api.spigotmc.org/simple/0.2/index.php?action=getResource&id=";
 const NUMERIC_RELEASE = /^\d+(?:\.\d+)+$/;
-const PLACEHOLDER_DEV = /^\d+(?:\.\d+)+-DEV-([1-9]\d*)$/;
 const FALLBACK_LABELS = new Map([["spigot", "Spigot"], ["maven", "Maven metadata"]]);
 const PAPER_API_ROOT = "https://fill.papermc.io/v3/projects/paper";
 const PAPER_RELEASE_VERSION = /^\d+\.\d+(?:\.\d+)?$/;
@@ -40,6 +42,8 @@ const MAX_NEXT_PAPER_VERSIONS = 8;
 const PERSISTED_STATE_SCHEMA_VERSION = 1;
 const MAX_PERSISTED_STATE_BYTES = 1024 * 1024;
 const MAX_PRIMARY_FETCH_CONCURRENCY = 4;
+// Leave time for Discord registration and login within the deployment health window.
+const STARTUP_CHECK_BUDGET_MS = 35_000;
 const RECOVERY_DELAY_MS = 15 * 60 * 1000;
 const MAX_PROVIDER_ITEMS = 5_000;
 const DISPLAY_ORDER = [
@@ -117,12 +121,17 @@ function placeholderMavenVersion(xml, pattern) {
   // Recognize only the metadata shape published for me.clip:placeholderapi.
   const body = xml.trim().replace(/^<\?xml [^?>]*\?>\s*/, "").replace(/>\s+</g, "><");
   const version = tryNormalizeVersionIdentifier(body.match(/<latest>([^<]+)<\/latest>/)?.[1]);
-  const prefix = "<metadata><groupId>me.clip</groupId><artifactId>placeholderapi</artifactId><versioning>";
-  if (!version || !pattern.test(version) || body.includes("<!") ||
-      !body.startsWith(`${prefix}<latest>${version}</latest><release>${version}</release><versions>`) ||
-      !body.includes(`<version>${version}</version>`) ||
-      !/<\/versions>(?:<lastUpdated>\d{14}<\/lastUpdated>)?<\/versioning><\/metadata>$/.test(body)) {
+  const prefix = "<metadata><groupId>me.clip</groupId><artifactId>placeholderapi</artifactId><versioning>" +
+    `<latest>${version}</latest><release>${version}</release><versions><version>`;
+  const end = body.search(/<\/version><\/versions>(?:<lastUpdated>\d{14}<\/lastUpdated>)?<\/versioning><\/metadata>$/);
+  if (!version || !pattern.test(version) || !body.startsWith(prefix) || end < prefix.length) {
     throw new Error("Unrecognized PlaceholderAPI version index.");
+  }
+  const versions = body.slice(prefix.length, end).split("</version><version>");
+  if (versions.length > MAX_PROVIDER_ITEMS || !versions.includes(version) || versions.some((candidate) =>
+    !tryNormalizeVersionIdentifier(candidate) || !pattern.test(candidate) ||
+    comparePluginVersions("placeholderapi", candidate, version) > 0)) {
+    throw new Error("Inconsistent PlaceholderAPI version index.");
   }
   return version;
 }
@@ -144,21 +153,23 @@ function normalizeChannel(value, label = "Upstream channel") {
 
 async function settleWithConcurrency(tasks, maximumConcurrency) {
   const results = new Array(tasks.length);
-  let cursor = 0;
+  // Keep the worker slots available to other providers when one site is slow.
+  const queues = [...Map.groupBy(tasks.keys(), (index) => tasks[index].site).values()];
 
   async function worker() {
-    while (cursor < tasks.length) {
-      const index = cursor;
-      cursor += 1;
+    while (queues.length) {
+      const queue = queues.shift();
+      const index = queue.shift();
       try {
-        results[index] = { status: "fulfilled", value: await tasks[index]() };
+        results[index] = { status: "fulfilled", value: await tasks[index].run() };
       } catch (reason) {
         results[index] = { status: "rejected", reason };
       }
+      if (queue.length) queues.push(queue);
     }
   }
 
-  const workerCount = Math.min(maximumConcurrency, tasks.length);
+  const workerCount = Math.min(maximumConcurrency, queues.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
   return results;
 }
@@ -276,7 +287,8 @@ function formatPluginVersionLine(plugin, upstream, checkEnabled) {
   const comparison = comparePluginRelease(plugin, safeUpstream);
   const status = comparison === 0 ? "current" : comparison < 0 ? "**update available**" : "snapshot newer than upstream listing";
   const fallback = FALLBACK_LABELS.get(safeUpstream.fallback);
-  const source = fallback ? `, via ${fallback}` : "";
+  const reason = upstream.fallbackReason === "lag" ? "primary listing lagged" : describeFailure(upstream.fallbackReason);
+  const source = fallback ? `, via ${fallback}${upstream.fallbackReason ? ", " + reason : ""}` : "";
   return `${prefix} | upstream ${formatInlineVersion(formatPluginRelease(safeUpstream.version, safeUpstream.build), "Upstream version")} (${status}${source}${formatFreshnessSuffix(safeUpstream)})`;
 }
 
@@ -545,9 +557,11 @@ export function createVersionService(config, dependencies = {}) {
     resilience,
   });
   let activeState = createEmptyState();
+  let startupSignal;
   let timer = null;
   let recoveryTimer = null;
   let inFlight = null;
+  const pendingRequests = new Map();
   let persistenceQueue = Promise.resolve();
   let upstreamRequestSequence = 0;
   const catalogPath = path.resolve(config.workspaceRoot, config.versions.catalogPath);
@@ -569,16 +583,24 @@ export function createVersionService(config, dependencies = {}) {
   }
 
   async function fetchUpstream(resourceKey, url, bodyType, deadline) {
+    // A reload can overlap a scheduled check. Share only identical metadata
+    // requests while they are pending, even with separate cache-busting keys.
+    const target = new URL(url);
+    target.searchParams.delete("cacheBust");
+    const key = `${resourceKey}:${bodyType}:${target}`;
+    if (pendingRequests.has(key)) return pendingRequests.get(key);
     const provider = upstreamProvider(url);
-    return resilience.execute(resourceKey, async () => {
-      deadline?.throwIfAborted();
+    const budget = deadline && startupSignal ? AbortSignal.any([deadline, startupSignal]) : deadline ?? startupSignal;
+    const pending = resilience.execute(resourceKey, async () => {
+      budget?.throwIfAborted();
+      const request = deadline ?? AbortSignal.timeout(config.versions.requestTimeoutMs);
       const response = await fetchImplementation(url, {
         headers: {
           accept: "application/json",
           "user-agent": "LookupBot/0.1 (+https://github.com/mrfdev/CMIBot)",
         },
         redirect: "error",
-        signal: deadline ?? AbortSignal.timeout(config.versions.requestTimeoutMs),
+        signal: startupSignal ? AbortSignal.any([request, startupSignal]) : request,
       });
       if (!response.ok) {
         await response.body?.cancel?.().catch(() => {});
@@ -594,7 +616,13 @@ export function createVersionService(config, dependencies = {}) {
       return bodyType === "json"
         ? readBoundedResponseJson(response, responseOptions)
         : readBoundedResponseText(response, responseOptions);
-    }, { provider, singleAttempt: ["spigot", "placeholderapi", "helpchat"].includes(provider) });
+    }, { provider, signal: budget, singleAttempt: ["spigot", "placeholderapi", "helpchat"].includes(provider) });
+    pendingRequests.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      pendingRequests.delete(key);
+    }
   }
 
   function fetchJson(resourceKey, url, deadline) {
@@ -910,7 +938,7 @@ export function createVersionService(config, dependencies = {}) {
     return null;
   }
 
-  async function checkPlaceholderFallback(plugin, previous) {
+  async function checkPlaceholderFallback(known) {
     // Both indexes are required. The development index alone can miss a final release.
     const deadline = AbortSignal.timeout(config.versions.requestTimeoutMs);
     const index = (repository) => fetchUpstream(
@@ -920,60 +948,57 @@ export function createVersionService(config, dependencies = {}) {
     );
     const dev = placeholderMavenVersion(await index("snapshots"), PLACEHOLDER_DEV);
     const release = placeholderMavenVersion(await index("releases"), NUMERIC_RELEASE);
-    const latest = compareVersions(dev, release) > 0
-      ? { version: dev, build: normalizeBuild(dev.match(PLACEHOLDER_DEV)[1]) }
+    const latest = comparePluginVersions(known.id, dev, release) > 0
+      ? { version: dev, build: normalizeBuild(dev.match(PLACEHOLDER_DEV)[2]) }
       : { version: release };
-    for (const known of [plugin, previous]) {
-      if (known && (comparePluginRelease(known, latest) > 0 ||
-          (known.version === latest.version && known.build && !latest.build))) {
-        throw new Error("PlaceholderAPI metadata cannot confirm the known build.");
-      }
+    if (comparePluginRelease(known, latest) > 0 ||
+        (known.version === latest.version && known.build && !latest.build)) {
+      throw new Error("PlaceholderAPI metadata cannot confirm the known build.");
     }
     return { ...latest, fallback: "maven" };
   }
 
-  async function checkPlugin(plugin, previous) {
-    if (plugin.id === "placeholderapi" && plugin.versionSource?.type === "jenkins-artifact") {
-      try {
-        return await checkPrimaryPlugin(plugin);
-      } catch (error) {
-        if (upstreamFailureCode(error) === "metadata") throw error;
-        try {
-          return await checkPlaceholderFallback(plugin, previous);
-        } catch {
-          throw error;
-        }
-      }
+  async function checkSpigotFallback(plugin, known) {
+    // Ignore all other fields (including links) in the resource description.
+    const listing = await fetchJson(`spigot:${plugin.id}`, SPIGOT_RESOURCE + plugin.resourceId);
+    const version = tryNormalizeVersionIdentifier(listing?.current_version);
+    if (listing?.id !== plugin.resourceId || !version || !NUMERIC_RELEASE.test(version) ||
+        compareVersions(version, known.version) < 0) {
+      throw new Error("Spigot returned no matching release.");
     }
-    if (!plugin.resourceId) return checkPrimaryPlugin(plugin);
+    return { version, fallback: "spigot" };
+  }
 
-    const pendingUpdate = previous?.version && hasNewerVerifiedPluginRelease(previous, plugin);
-    const known = pendingUpdate ? previous : plugin;
-    let best;
+  async function checkPlugin(plugin, previous) {
+    const jenkins = plugin.id === "placeholderapi" && plugin.versionSource?.type === "jenkins-artifact";
+    if (!jenkins && !plugin.resourceId) return checkPrimaryPlugin(plugin);
+
+    const confirmed = previous && (jenkins || NUMERIC_RELEASE.test(previous.version)) &&
+      comparePluginRelease(plugin, previous) <= 0;
+    const known = confirmed ? { ...previous, id: plugin.id } : plugin;
+    let primary;
     let failure;
     try {
-      best = await checkPrimaryPlugin(plugin);
-      if (!hasNewerVerifiedPluginRelease(known, best)) return best;
+      primary = await checkPrimaryPlugin(plugin);
+      // A prerelease cannot silently displace an outstanding numeric update.
+      const pending = confirmed && !jenkins && comparePluginRelease(plugin, previous) < 0;
+      if ((!pending || NUMERIC_RELEASE.test(primary.version)) && comparePluginRelease(known, primary) <= 0) {
+        return primary;
+      }
     } catch (error) {
+      if (jenkins && upstreamFailureCode(error) === "metadata") throw error;
       failure = error;
     }
 
-    // Spiget may lag behind the verified JAR. Ask Spigot for the same resource,
-    // ignoring all other fields (including any links) in its listing.
     try {
-      const listing = await fetchJson(`spigot:${plugin.id}`, SPIGOT_RESOURCE + plugin.resourceId);
-      const version = tryNormalizeVersionIdentifier(listing?.current_version);
-      if (listing?.id !== plugin.resourceId || !version || !NUMERIC_RELEASE.test(version)) {
-        throw new Error("Spigot returned no matching release.");
-      }
-      if (compareVersions(version, known.version) >= 0) return { version, fallback: "spigot" };
+      const fallback = jenkins ? await checkPlaceholderFallback(known) : await checkSpigotFallback(plugin, known);
+      return { ...fallback, fallbackReason: failure ? upstreamFailureCode(failure) : "lag" };
     } catch (error) {
-      failure ??= error;
+      // With no matching history we can still show the raw listing beside the
+      // verified clean version. Never overwrite a confirmed result with it.
+      if (primary && !confirmed && !jenkins) return primary;
+      throw failure ?? error;
     }
-    if (!best || pendingUpdate) {
-      throw failure ?? new Error("The listings are behind the previous release.");
-    }
-    return best;
   }
 
   async function checkPrimaryPlugin(plugin) {
@@ -1063,19 +1088,20 @@ export function createVersionService(config, dependencies = {}) {
 
     const startedAt = performance.now();
     const checks = [
-      { key: "paper", run: checkPaper },
+      { key: "paper", site: "paper", run: checkPaper },
       ...catalog.plugins.filter((entry) => entry.resourceId || entry.versionSource).map((plugin) => ({
         key: `plugin:${plugin.id}`, group: "plugins", id: plugin.id,
+        site: plugin.versionSource?.type ?? "spiget",
         run: () => checkPlugin(plugin, previousState.plugins.get(plugin.id)),
       })),
       ...catalog.companions.filter((entry) => entry.versionSource).map((companion) => ({
         key: `companion:${companion.id}`, group: "companions", id: companion.id,
+        site: companion.versionSource.type,
         run: () => checkCompanion(companion),
       })),
     ].filter(({ key }) => !retryKeys || retryKeys.has(key));
-    const showNextPaper = !retryKeys && config.versions.paperVersion === "26.3";
-    const tasks = checks.map(({ run }) => run);
-    if (showNextPaper) tasks.push(checkNextPaper);
+    const showNextPaper = config.versions.paperVersion === "26.3" && (!retryKeys || retryKeys.has("paperNext"));
+    const tasks = showNextPaper ? [...checks, { site: "paper", run: checkNextPaper }] : checks;
     const results = await settleWithConcurrency(tasks, MAX_PRIMARY_FETCH_CONCURRENCY);
     const checkedAt = new Date().toISOString();
     for (const [index, { key, group, id }] of checks.entries()) {
@@ -1096,6 +1122,8 @@ export function createVersionService(config, dependencies = {}) {
 
     if (showNextPaper) {
       const result = results.at(-1);
+      nextState.paperNext = null;
+      nextState.retryPreview = result.status === "rejected" && isRetryableFailureCode(upstreamFailureCode(result.reason));
       if (result.status === "fulfilled" && result.value) {
         nextState.paperNext = { ...result.value, stale: false, lastSuccessfulCheckAt: checkedAt };
       } else if (result.status === "rejected") {
@@ -1107,6 +1135,7 @@ export function createVersionService(config, dependencies = {}) {
     }
 
     if (!retryKeys) nextState.checkedAt = checkedAt;
+    if (!checks.length) return nextState; // Preview-only recovery does not count as a tracked scan.
     const failures = checks.filter(({ key }) => nextState.failureReasons.has(key)).length;
     metrics?.recordUpstream({
       durationMs: performance.now() - startedAt,
@@ -1123,6 +1152,7 @@ export function createVersionService(config, dependencies = {}) {
     clearTimeout(recoveryTimer);
     if (!timer || config.versions.checkIntervalMs <= RECOVERY_DELAY_MS) return;
     const keys = new Set();
+    if (state.retryPreview) keys.add("paperNext");
     for (const [key, reason] of state.failureReasons) {
       if (isRetryableFailureCode(reason)) keys.add(key);
     }
@@ -1200,7 +1230,18 @@ export function createVersionService(config, dependencies = {}) {
   }
 
   async function start() {
-    const transaction = await prepareReload();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      controller.abort(new DOMException("Startup version check budget reached", "TimeoutError"));
+    }, STARTUP_CHECK_BUDGET_MS);
+    startupSignal = controller.signal;
+    let transaction;
+    try {
+      transaction = await prepareReload();
+    } finally {
+      clearTimeout(timeout);
+      startupSignal = undefined;
+    }
     const snapshot = transaction.commit();
     if (config.versions.checkEnabled) {
       timer = setInterval(() => {
