@@ -3,6 +3,7 @@ import { sanitizeForDisplay } from "./security.js";
 import {
   createUpstreamResilience,
   parseRetryAfter,
+  upstreamProvider,
   UpstreamHttpError,
 } from "./upstreamResilience.js";
 import {
@@ -455,7 +456,7 @@ export function createVersionChangesService(config, dependencies = {}) {
   const cache = createBoundedLruCache(MAX_CACHE_ENTRIES);
   const pending = new Map();
   let requestSequence = 0;
-  const resilience = createUpstreamResilience({
+  const resilience = dependencies.resilience ?? createUpstreamResilience({
     maxAttempts: config.versions.retryMaxAttempts,
     baseDelayMs: config.versions.retryBaseDelayMs,
     maxDelayMs: config.versions.retryMaxDelayMs,
@@ -488,7 +489,7 @@ export function createVersionChangesService(config, dependencies = {}) {
         label: "Release metadata",
         maxBytes: MAX_UPSTREAM_RESPONSE_BYTES,
       });
-    });
+    }, { provider: upstreamProvider(url) });
   }
 
   async function loadProvider(resource) {
