@@ -11,8 +11,10 @@ import {
 } from "./versionComparison.js";
 import {
   createUpstreamResilience,
+  isRetryableFailureCode,
   parseRetryAfter,
   upstreamFailureCode,
+  upstreamProvider,
   UpstreamHttpError,
 } from "./upstreamResilience.js";
 import {
@@ -27,6 +29,10 @@ import {
 } from "./versionSafety.js";
 
 const SPIGET_API_ROOT = "https://api.spiget.org/v2";
+const SPIGOT_RESOURCE = "https://api.spigotmc.org/simple/0.2/index.php?action=getResource&id=";
+const NUMERIC_RELEASE = /^\d+(?:\.\d+)+$/;
+const PLACEHOLDER_DEV = /^\d+(?:\.\d+)+-DEV-([1-9]\d*)$/;
+const FALLBACK_LABELS = new Map([["spigot", "Spigot"], ["maven", "Maven metadata"]]);
 const PAPER_API_ROOT = "https://fill.papermc.io/v3/projects/paper";
 const PAPER_RELEASE_VERSION = /^\d+\.\d+(?:\.\d+)?$/;
 const NEXT_PAPER_VERSION_PATTERN = /^26\.4(?:\.\d+)?(?:-[A-Za-z0-9][A-Za-z0-9._+-]*)?$/;
@@ -34,6 +40,7 @@ const MAX_NEXT_PAPER_VERSIONS = 8;
 const PERSISTED_STATE_SCHEMA_VERSION = 1;
 const MAX_PERSISTED_STATE_BYTES = 1024 * 1024;
 const MAX_PRIMARY_FETCH_CONCURRENCY = 4;
+const RECOVERY_DELAY_MS = 15 * 60 * 1000;
 const MAX_PROVIDER_ITEMS = 5_000;
 const DISPLAY_ORDER = [
   "paper",
@@ -104,6 +111,20 @@ function parseZripsListingVersion(content, source, label) {
   return {
     version: latestVersion,
   };
+}
+
+function placeholderMavenVersion(xml, pattern) {
+  // Recognize only the metadata shape published for me.clip:placeholderapi.
+  const body = xml.trim().replace(/^<\?xml [^?>]*\?>\s*/, "").replace(/>\s+</g, "><");
+  const version = tryNormalizeVersionIdentifier(body.match(/<latest>([^<]+)<\/latest>/)?.[1]);
+  const prefix = "<metadata><groupId>me.clip</groupId><artifactId>placeholderapi</artifactId><versioning>";
+  if (!version || !pattern.test(version) || body.includes("<!") ||
+      !body.startsWith(`${prefix}<latest>${version}</latest><release>${version}</release><versions>`) ||
+      !body.includes(`<version>${version}</version>`) ||
+      !/<\/versions>(?:<lastUpdated>\d{14}<\/lastUpdated>)?<\/versioning><\/metadata>$/.test(body)) {
+    throw new Error("Unrecognized PlaceholderAPI version index.");
+  }
+  return version;
 }
 
 function normalizeBuild(value, label = "Upstream build") {
@@ -225,9 +246,8 @@ function hasNewerVerifiedPluginRelease(plugin, upstream) {
   const upstreamVersion = normalizeVersionIdentifier(upstream.version);
   // Only compare plain release numbers here; development/prerelease artifacts
   // must not silently displace a published release in upgrade recommendations.
-  const releaseNumber = /^\d+(?:\.\d+)+$/;
-  return releaseNumber.test(verifiedVersion)
-    && releaseNumber.test(upstreamVersion)
+  return NUMERIC_RELEASE.test(verifiedVersion)
+    && NUMERIC_RELEASE.test(upstreamVersion)
     && compareVersions(verifiedVersion, upstreamVersion) > 0;
 }
 
@@ -255,7 +275,9 @@ function formatPluginVersionLine(plugin, upstream, checkEnabled) {
   }
   const comparison = comparePluginRelease(plugin, safeUpstream);
   const status = comparison === 0 ? "current" : comparison < 0 ? "**update available**" : "snapshot newer than upstream listing";
-  return `${prefix} | upstream ${formatInlineVersion(formatPluginRelease(safeUpstream.version, safeUpstream.build), "Upstream version")} (${status}${formatFreshnessSuffix(safeUpstream)})`;
+  const fallback = FALLBACK_LABELS.get(safeUpstream.fallback);
+  const source = fallback ? `, via ${fallback}` : "";
+  return `${prefix} | upstream ${formatInlineVersion(formatPluginRelease(safeUpstream.version, safeUpstream.build), "Upstream version")} (${status}${source}${formatFreshnessSuffix(safeUpstream)})`;
 }
 
 function formatPaperVersionLine(paper, upstream, checkEnabled) {
@@ -500,28 +522,31 @@ export function createVersionService(config, dependencies = {}) {
   const now = dependencies.now ?? (() => Date.now());
   const fetchImplementation =
     dependencies.fetch ?? ((...arguments_) => globalThis.fetch(...arguments_));
-  const versionChangesService = createVersionChangesService(config, {
-    fetch: fetchImplementation,
-    logger,
-    metrics,
-    now,
-    sleep: dependencies.sleep,
-    random: dependencies.random,
-  });
   const resilience = createUpstreamResilience({
     maxAttempts: config.versions.retryMaxAttempts,
     baseDelayMs: config.versions.retryBaseDelayMs,
     maxDelayMs: config.versions.retryMaxDelayMs,
     failureThreshold: config.versions.circuitFailureThreshold,
     cooldownMs: config.versions.circuitCooldownMs,
+    onPause() {
+      // On-demand release notes can also encounter a limit between full scans.
+      if (activeState.catalog) void queuePersistentStateWrite(activeState);
+    },
     now,
     sleep: dependencies.sleep,
     random: dependencies.random,
     logger,
     metrics,
   });
+  const versionChangesService = createVersionChangesService(config, {
+    fetch: fetchImplementation,
+    logger,
+    now,
+    resilience,
+  });
   let activeState = createEmptyState();
   let timer = null;
+  let recoveryTimer = null;
   let inFlight = null;
   let persistenceQueue = Promise.resolve();
   let upstreamRequestSequence = 0;
@@ -544,6 +569,7 @@ export function createVersionService(config, dependencies = {}) {
   }
 
   async function fetchUpstream(resourceKey, url, bodyType, deadline) {
+    const provider = upstreamProvider(url);
     return resilience.execute(resourceKey, async () => {
       deadline?.throwIfAborted();
       const response = await fetchImplementation(url, {
@@ -562,12 +588,13 @@ export function createVersionService(config, dependencies = {}) {
       }
       const responseOptions = {
         label: "Version metadata",
-        maxBytes: MAX_UPSTREAM_RESPONSE_BYTES,
+        // Spigot returns the full description along with the release identifier.
+        maxBytes: provider === "spigot" ? 2 * 1024 * 1024 : MAX_UPSTREAM_RESPONSE_BYTES,
       };
       return bodyType === "json"
         ? readBoundedResponseJson(response, responseOptions)
         : readBoundedResponseText(response, responseOptions);
-    });
+    }, { provider, singleAttempt: ["spigot", "placeholderapi", "helpchat"].includes(provider) });
   }
 
   function fetchJson(resourceKey, url, deadline) {
@@ -605,6 +632,7 @@ export function createVersionService(config, dependencies = {}) {
     const record = {
       version,
       stale: true,
+      ...(FALLBACK_LABELS.has(value.fallback) ? { fallback: value.fallback } : {}),
     };
     if (value.build != null) {
       try {
@@ -643,6 +671,7 @@ export function createVersionService(config, dependencies = {}) {
 
     const record = {
       version: normalizeVersionIdentifier(value.version),
+      ...(FALLBACK_LABELS.has(value.fallback) ? { fallback: value.fallback } : {}),
       ...(value.build != null ? { build: normalizeBuild(value.build) } : {}),
       ...(value.channel ? { channel: normalizeChannel(value.channel) } : {}),
       ...(value.lastSuccessfulCheckAt
@@ -656,6 +685,7 @@ export function createVersionService(config, dependencies = {}) {
     return {
       schemaVersion: PERSISTED_STATE_SCHEMA_VERSION,
       savedAt: new Date().toISOString(),
+      providerPauses: resilience.getPauses(),
       paper: serializeVersion(state.paper, { includePaperDownload: true }),
       ...(state.paperNext ? { paperNext: serializeVersion(state.paperNext, { includePaperDownload: true }) } : {}),
       plugins: Object.fromEntries(
@@ -687,6 +717,7 @@ export function createVersionService(config, dependencies = {}) {
       }
 
       const state = createEmptyState(catalog);
+      resilience.restorePauses(parsed.providerPauses);
       // Migrate the former public stable cache only when it matches the tracked
       // version and channels. Historical releases and previews cannot reappear.
       state.paper = [parsed.paper, parsed.paperStable]
@@ -879,7 +910,73 @@ export function createVersionService(config, dependencies = {}) {
     return null;
   }
 
-  async function checkPlugin(plugin) {
+  async function checkPlaceholderFallback(plugin, previous) {
+    // Both indexes are required. The development index alone can miss a final release.
+    const deadline = AbortSignal.timeout(config.versions.requestTimeoutMs);
+    const index = (repository) => fetchUpstream(
+      `placeholderapi:${repository}`,
+      `https://repo.helpch.at/${repository}/me/clip/placeholderapi/maven-metadata.xml`,
+      "text", deadline,
+    );
+    const dev = placeholderMavenVersion(await index("snapshots"), PLACEHOLDER_DEV);
+    const release = placeholderMavenVersion(await index("releases"), NUMERIC_RELEASE);
+    const latest = compareVersions(dev, release) > 0
+      ? { version: dev, build: normalizeBuild(dev.match(PLACEHOLDER_DEV)[1]) }
+      : { version: release };
+    for (const known of [plugin, previous]) {
+      if (known && (comparePluginRelease(known, latest) > 0 ||
+          (known.version === latest.version && known.build && !latest.build))) {
+        throw new Error("PlaceholderAPI metadata cannot confirm the known build.");
+      }
+    }
+    return { ...latest, fallback: "maven" };
+  }
+
+  async function checkPlugin(plugin, previous) {
+    if (plugin.id === "placeholderapi" && plugin.versionSource?.type === "jenkins-artifact") {
+      try {
+        return await checkPrimaryPlugin(plugin);
+      } catch (error) {
+        if (upstreamFailureCode(error) === "metadata") throw error;
+        try {
+          return await checkPlaceholderFallback(plugin, previous);
+        } catch {
+          throw error;
+        }
+      }
+    }
+    if (!plugin.resourceId) return checkPrimaryPlugin(plugin);
+
+    const pendingUpdate = previous?.version && hasNewerVerifiedPluginRelease(previous, plugin);
+    const known = pendingUpdate ? previous : plugin;
+    let best;
+    let failure;
+    try {
+      best = await checkPrimaryPlugin(plugin);
+      if (!hasNewerVerifiedPluginRelease(known, best)) return best;
+    } catch (error) {
+      failure = error;
+    }
+
+    // Spiget may lag behind the verified JAR. Ask Spigot for the same resource,
+    // ignoring all other fields (including any links) in its listing.
+    try {
+      const listing = await fetchJson(`spigot:${plugin.id}`, SPIGOT_RESOURCE + plugin.resourceId);
+      const version = tryNormalizeVersionIdentifier(listing?.current_version);
+      if (listing?.id !== plugin.resourceId || !version || !NUMERIC_RELEASE.test(version)) {
+        throw new Error("Spigot returned no matching release.");
+      }
+      if (compareVersions(version, known.version) >= 0) return { version, fallback: "spigot" };
+    } catch (error) {
+      failure ??= error;
+    }
+    if (!best || pendingUpdate) {
+      throw failure ?? new Error("The listings are behind the previous release.");
+    }
+    return best;
+  }
+
+  async function checkPrimaryPlugin(plugin) {
     const source = plugin.versionSource;
     const resourceKey = `plugin:${plugin.id}`;
     if (source?.type === "zrips-listing") {
@@ -955,86 +1052,46 @@ export function createVersionService(config, dependencies = {}) {
     throw new Error(`${companion.label} has unsupported version source ${source.type}.`);
   }
 
-  async function buildState(catalog, previousState = activeState) {
-    const nextState = createEmptyState(catalog);
-
-    if (!config.versions.checkEnabled) {
-      return nextState;
-    }
+  async function buildState(catalog, previousState, retryKeys = null) {
+    const nextState = retryKeys ? {
+      ...previousState,
+      plugins: new Map(previousState.plugins),
+      companions: new Map(previousState.companions),
+      failureReasons: new Map(previousState.failureReasons),
+    } : createEmptyState(catalog);
+    if (!config.versions.checkEnabled) return nextState;
 
     const startedAt = performance.now();
-    const trackedPlugins = catalog.plugins.filter((entry) => entry.resourceId || entry.versionSource);
-    const trackedCompanions = catalog.companions.filter((entry) => entry.versionSource);
-    const showNextPaper = config.versions.paperVersion === "26.3";
-    const tasks = [
-      () => checkPaper(),
-      ...trackedPlugins.map((entry) => () => checkPlugin(entry)),
-      ...trackedCompanions.map((entry) => () => checkCompanion(entry)),
-      ...(showNextPaper ? [() => checkNextPaper()] : []),
-    ];
+    const checks = [
+      { key: "paper", run: checkPaper },
+      ...catalog.plugins.filter((entry) => entry.resourceId || entry.versionSource).map((plugin) => ({
+        key: `plugin:${plugin.id}`, group: "plugins", id: plugin.id,
+        run: () => checkPlugin(plugin, previousState.plugins.get(plugin.id)),
+      })),
+      ...catalog.companions.filter((entry) => entry.versionSource).map((companion) => ({
+        key: `companion:${companion.id}`, group: "companions", id: companion.id,
+        run: () => checkCompanion(companion),
+      })),
+    ].filter(({ key }) => !retryKeys || retryKeys.has(key));
+    const showNextPaper = !retryKeys && config.versions.paperVersion === "26.3";
+    const tasks = checks.map(({ run }) => run);
+    if (showNextPaper) tasks.push(checkNextPaper);
     const results = await settleWithConcurrency(tasks, MAX_PRIMARY_FETCH_CONCURRENCY);
     const checkedAt = new Date().toISOString();
-    const paperResult = results[0];
-    if (paperResult.status === "fulfilled") {
-      nextState.paper = {
-        ...paperResult.value,
-        stale: false,
-        lastSuccessfulCheckAt: checkedAt,
-      };
-    } else {
-      nextState.failureReasons.set("paper", upstreamFailureCode(paperResult.reason));
-      if (
-        previousState.paper?.build &&
-        matchesTrackedPaper(previousState.paper)
-      ) {
-        nextState.paper = {
-          ...previousState.paper,
-          stale: true,
-        };
-      }
-    }
-
-    for (let index = 0; index < trackedPlugins.length; index += 1) {
-      const result = results[index + 1];
-      const plugin = trackedPlugins[index];
+    for (const [index, { key, group, id }] of checks.entries()) {
+      const result = results[index];
+      let value;
       if (result.status === "fulfilled") {
-        nextState.plugins.set(plugin.id, {
-          ...result.value,
-          stale: false,
-          lastSuccessfulCheckAt: checkedAt,
-        });
+        nextState.failureReasons.delete(key);
+        value = { ...result.value, stale: false, lastSuccessfulCheckAt: checkedAt };
       } else {
-        nextState.failureReasons.set(`plugin:${plugin.id}`, upstreamFailureCode(result.reason));
-        const previous = previousState.plugins.get(plugin.id);
-        if (previous?.version) {
-          nextState.plugins.set(plugin.id, {
-            ...previous,
-            stale: true,
-          });
-        }
+        nextState.failureReasons.set(key, upstreamFailureCode(result.reason));
+        const previous = group ? previousState[group].get(id) : previousState.paper;
+        if (!previous?.version || (!group && !matchesTrackedPaper(previous))) continue;
+        value = { ...previous, stale: true };
       }
-    }
-
-    const companionOffset = 1 + trackedPlugins.length;
-    for (let index = 0; index < trackedCompanions.length; index += 1) {
-      const result = results[companionOffset + index];
-      const companion = trackedCompanions[index];
-      if (result.status === "fulfilled") {
-        nextState.companions.set(companion.id, {
-          ...result.value,
-          stale: false,
-          lastSuccessfulCheckAt: checkedAt,
-        });
-      } else {
-        nextState.failureReasons.set(`companion:${companion.id}`, upstreamFailureCode(result.reason));
-        const previous = previousState.companions.get(companion.id);
-        if (previous?.version) {
-          nextState.companions.set(companion.id, {
-            ...previous,
-            stale: true,
-          });
-        }
-      }
+      if (group) nextState[group].set(id, value);
+      else nextState.paper = value;
     }
 
     if (showNextPaper) {
@@ -1049,15 +1106,46 @@ export function createVersionService(config, dependencies = {}) {
       }
     }
 
-    nextState.checkedAt = checkedAt;
+    if (!retryKeys) nextState.checkedAt = checkedAt;
+    const failures = checks.filter(({ key }) => nextState.failureReasons.has(key)).length;
     metrics?.recordUpstream({
       durationMs: performance.now() - startedAt,
-      outcome: nextState.failureReasons.size ? "error" : "success",
-      resourceCount: 1 + trackedPlugins.length + trackedCompanions.length,
-      errorCount: nextState.failureReasons.size,
-      retainedCount: countRetainedUpstreams(nextState),
+      outcome: failures ? "error" : "success",
+      resourceCount: checks.length,
+      errorCount: failures,
+      retainedCount: checks.filter(({ group, id }) =>
+        (group ? nextState[group].get(id) : nextState.paper)?.stale).length,
     });
     return nextState;
+  }
+
+  function scheduleRecovery(state) {
+    clearTimeout(recoveryTimer);
+    if (!timer || config.versions.checkIntervalMs <= RECOVERY_DELAY_MS) return;
+    const keys = new Set();
+    for (const [key, reason] of state.failureReasons) {
+      if (isRetryableFailureCode(reason)) keys.add(key);
+    }
+    if (!keys.size) return;
+
+    // One targeted follow-up. A full refresh or reload always takes precedence.
+    recoveryTimer = setTimeout(async () => {
+      if (!timer || inFlight || activeState !== state) return;
+      try {
+        const next = await buildState(state.catalog, state, keys);
+        if (!timer || inFlight || activeState !== state) return;
+        activeState = next;
+        await queuePersistentStateWrite(next);
+        logger.info("versions.recovery_completed", {
+          resourceCount: keys.size,
+          errorCount: next.failureReasons.size,
+          retainedCount: countRetainedUpstreams(next),
+        });
+      } catch (error) {
+        logger.error("versions.recovery_failed", { error });
+      }
+    }, RECOVERY_DELAY_MS);
+    recoveryTimer.unref?.();
   }
 
   function createReloadTransaction(nextState) {
@@ -1071,6 +1159,7 @@ export function createVersionService(config, dependencies = {}) {
         }
 
         activeState = nextState;
+        scheduleRecovery(nextState);
         versionChangesService.clearCache();
         settled = true;
         void queuePersistentStateWrite(nextState);
@@ -1101,6 +1190,7 @@ export function createVersionService(config, dependencies = {}) {
       const previousState = activeState.catalog ? activeState : await readPersistentState(catalog);
       const nextState = await buildState(catalog, previousState);
       activeState = nextState;
+      scheduleRecovery(nextState);
       await queuePersistentStateWrite(nextState);
       return getSnapshot();
     })().finally(() => {
@@ -1127,6 +1217,7 @@ export function createVersionService(config, dependencies = {}) {
           });
       }, config.versions.checkIntervalMs);
       timer.unref();
+      scheduleRecovery(activeState);
     }
     return snapshot;
   }
@@ -1147,6 +1238,7 @@ export function createVersionService(config, dependencies = {}) {
       return persistenceQueue;
     },
     stop() {
+      clearTimeout(recoveryTimer);
       if (timer) {
         clearInterval(timer);
         timer = null;

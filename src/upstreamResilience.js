@@ -1,5 +1,22 @@
 const TEMPORARY_HTTP_STATUSES = new Set([408, 425, 429]);
 const MAX_TRACKED_CIRCUITS = 256;
+const REQUEST_GAP_MS = new Map([["spiget", 250], ["spigot", 1_000], ["zrips", 250], ["helpchat", 1_000]]);
+const PROVIDERS = new Map([
+  ["api.spiget.org", "spiget"],
+  ["api.spigotmc.org", "spigot"],
+  ["fill.papermc.io", "paper"],
+  ["zrips.net", "zrips"],
+  ["metadata.luckperms.net", "luckperms"],
+  ["ci.extendedclip.com", "placeholderapi"],
+  ["repo.helpch.at", "helpchat"],
+  ["raw.githubusercontent.com", "githubRaw"],
+  ["api.github.com", "github"],
+]);
+
+export function upstreamProvider(url) {
+  const host = new URL(url).hostname.replace(/^www\./, "");
+  return PROVIDERS.get(host) ?? host;
+}
 
 function defaultSleep(delayMs) {
   return new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -23,6 +40,10 @@ function normalizeNonNegativeInteger(value, fallback, maximum = Number.MAX_SAFE_
 
 function isTemporaryHttpStatus(status) {
   return TEMPORARY_HTTP_STATUSES.has(status) || (status >= 500 && status <= 599);
+}
+
+export function isRetryableFailureCode(code) {
+  return isTemporaryHttpStatus(code) || ["timeout", "network", "dns", "refused", "reset", "cooldown"].includes(code);
 }
 
 export class UpstreamHttpError extends Error {
@@ -130,6 +151,34 @@ export function createUpstreamResilience(options = {}) {
   const logger = options.logger;
   const metrics = options.metrics;
   const circuits = new Map();
+  const pauses = new Map();
+  const pending = new Map();
+  const nextRequestAt = new Map();
+  const recentFailure = new Map();
+
+  function pauseProvider(provider, status, until) {
+    pauses.set(provider, { status, until });
+    options.onPause?.();
+  }
+
+  function getPauses() {
+    const active = {};
+    for (const provider of PROVIDERS.values()) {
+      const pause = pauses.get(provider);
+      if (pause?.until > now()) active[provider] = { ...pause };
+    }
+    return active;
+  }
+
+  function restorePauses(saved) {
+    for (const provider of PROVIDERS.values()) {
+      const { status, until } = saved?.[provider] ?? {};
+      if ((status === null || (Number.isInteger(status) && status >= 300 && status <= 599)) &&
+          Number.isSafeInteger(until) && until > now() && until > (pauses.get(provider)?.until ?? 0)) {
+        pauses.set(provider, { status, until });
+      }
+    }
+  }
 
   function getCircuit(key) {
     if (circuits.has(key)) {
@@ -204,15 +253,20 @@ export function createUpstreamResilience(options = {}) {
     }
   }
 
-  function calculateDelay(attempt, error) {
+  function calculateDelay(attempt) {
     const exponentialDelay = Math.min(maxDelayMs, baseDelayMs * (2 ** (attempt - 1)));
     const boundedRandom = Math.max(0, Math.min(1, Number(random()) || 0));
     const jitteredDelay = Math.round(exponentialDelay * (0.75 + boundedRandom * 0.5));
-    const retryAfterMs = Math.min(maxDelayMs, normalizeNonNegativeInteger(error?.retryAfterMs, 0));
-    return Math.min(maxDelayMs, Math.max(jitteredDelay, retryAfterMs));
+    return Math.min(maxDelayMs, jitteredDelay);
   }
 
-  async function execute(key, operation) {
+  async function run(key, operation, provider, singleAttempt) {
+    const pause = pauses.get(provider);
+    if (pause?.until > now()) {
+      if (pause.status === null) throw new UpstreamCircuitOpenError();
+      throw new UpstreamHttpError(pause.status, { retryAfterMs: pause.until - now() });
+    }
+    pauses.delete(provider);
     const circuit = getCircuit(String(key));
     if (!acquire(circuit)) {
       throw new UpstreamCircuitOpenError();
@@ -220,21 +274,48 @@ export function createUpstreamResilience(options = {}) {
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
+        const gap = REQUEST_GAP_MS.get(provider);
+        if (gap) {
+          const wait = (nextRequestAt.get(provider) ?? 0) - now();
+          if (wait > 0) await sleep(wait);
+          nextRequestAt.set(provider, Number(now()) + gap);
+        }
         const result = await operation({ attempt });
+        recentFailure.delete(provider);
         recordSuccess(circuit);
         return result;
       } catch (error) {
+        // A provider's minimum wait takes precedence over our local retry budget.
+        // Defer the check instead of blocking startup or retrying too soon.
+        if (error instanceof UpstreamHttpError && (error.status === 429 || error.retryAfterMs > 0)) {
+          pauseProvider(provider, error.status, Number(now()) + (error.retryAfterMs || cooldownMs));
+          recordTemporaryFailure(circuit);
+          throw error;
+        }
         const temporary = isTemporaryUpstreamError(error);
         if (!temporary) {
+          recentFailure.delete(provider);
           recordSuccess(circuit);
           throw error;
         }
-        if (attempt >= maxAttempts) {
+        const sharedSite = REQUEST_GAP_MS.has(provider);
+        const unreachable = !(error instanceof UpstreamHttpError) || [408, 504, 522, 524].includes(error.status);
+        if (singleAttempt || circuit?.consecutiveFailures || attempt >= maxAttempts || (sharedSite && unreachable)) {
+          // A single broken listing should not take down its siblings. Two
+          // different failed resources in a row suggest a site-wide outage.
+          if (sharedSite) {
+            const previous = recentFailure.get(provider);
+            const until = Number(now()) + cooldownMs;
+            if (previous?.until > now() && previous.key !== key) {
+              pauseProvider(provider, null, until);
+            }
+            recentFailure.set(provider, { key, until });
+          }
           recordTemporaryFailure(circuit);
           throw error;
         }
 
-        const delayMs = calculateDelay(attempt, error);
+        const delayMs = calculateDelay(attempt);
         metrics?.recordUpstreamRetry?.();
         logger?.warn?.("versions.upstream_retry", {
           attempt,
@@ -249,6 +330,19 @@ export function createUpstreamResilience(options = {}) {
     }
 
     throw new Error("Upstream retry loop ended unexpectedly.");
+  }
+
+  async function execute(key, operation, { provider, singleAttempt = false } = {}) {
+    if (!provider) return run(key, operation, key, singleAttempt);
+    // Let a response establish a site-wide pause before starting the next request.
+    const previous = pending.get(provider) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(() => run(key, operation, provider, singleAttempt));
+    pending.set(provider, task);
+    try {
+      return await task;
+    } finally {
+      if (pending.get(provider) === task) pending.delete(provider);
+    }
   }
 
   function getSnapshot() {
@@ -271,5 +365,7 @@ export function createUpstreamResilience(options = {}) {
   return {
     execute,
     getSnapshot,
+    getPauses,
+    restorePauses,
   };
 }

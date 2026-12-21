@@ -13,6 +13,98 @@ import { createVersionService, formatLatestVersions, getVersionAttentionSummary 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
+test("the final PlaceholderAPI release supersedes its same-version DEV builds", () => {
+  const catalog = {
+    paper: { version: "26.3", build: 277 },
+    plugins: [{ id: "placeholderapi", versionSource: { type: "jenkins-artifact" }, version: "2.12.4-DEV-270", build: 270 }],
+  };
+  const snapshot = {
+    catalog, checkEnabled: true, paper: catalog.paper,
+    plugins: new Map([["placeholderapi", { version: "2.12.4", build: 271 }]]),
+  };
+  assert.deepEqual(getVersionAttentionSummary(snapshot).updateKeys, ["plugin:placeholderapi"]);
+  catalog.plugins[0].version = "2.12.4";
+  snapshot.plugins.set("placeholderapi", { version: "2.12.4-DEV-270", build: 270 });
+  assert.deepEqual(getVersionAttentionSummary(snapshot).updateKeys, []);
+});
+
+test("Jenkins timeouts fall back to the official version indexes without using Maven JARs", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-papi-backup-"));
+  const catalog = JSON.parse(await fs.readFile(path.join(repositoryRoot, "data/versions.json"), "utf8"));
+  const plugin = catalog.plugins.find((entry) => entry.id === "placeholderapi");
+  catalog.plugins = [{ ...plugin, version: "2.12.4-DEV-270", build: 270 }];
+  catalog.companions = [];
+  await fs.writeFile(path.join(workspaceRoot, "versions.json"), JSON.stringify(catalog));
+  const requests = [];
+  let time = Date.now();
+  let dev = "2.12.4-DEV-271";
+  let release = "2.12.3";
+  let badMetadata = false;
+  let recovered = false;
+  const service = createVersionService({
+    workspaceRoot,
+    versions: {
+      catalogPath: "versions.json", statePath: "upstream.json", checkEnabled: true,
+      checkIntervalMs: 60_000, requestTimeoutMs: 5_000,
+      paperVersion: catalog.paper.version, paperChannels: ["STABLE"], retryMaxAttempts: 3,
+    },
+  }, {
+    now: () => time,
+    sleep: async (ms) => { time += ms; },
+    logger: { info() {}, warn() {}, error() {} },
+    async fetch(url) {
+      if (url.startsWith("https://fill.papermc.io/")) return Response.json([{ id: catalog.paper.build, channel: "STABLE" }]);
+      requests.push(url);
+      if (url === plugin.versionSource.url) {
+        return recovered
+          ? Response.json({ number: 272, artifacts: [{ fileName: "PlaceholderAPI-2.12.4.jar" }] })
+          : new Response(null, { status: 522 });
+      }
+      const version = url.includes("/snapshots/") ? dev : release;
+      return new Response(`${badMetadata && version === dev ? "<html><latest>9.9.9-DEV-999</latest><version>9.9.9-DEV-999</version>" : ""}
+        <metadata><groupId>me.clip</groupId><artifactId>placeholderapi</artifactId>
+        <versioning><latest>${version}</latest><release>${version}</release>
+        <versions><version>${version}</version></versions></versioning></metadata>`);
+    },
+  });
+  t.after(async () => {
+    service.stop();
+    await service.flushPersistence();
+    await fs.rm(workspaceRoot, { recursive: true, force: true });
+  });
+  const snapshot = await service.start();
+  assert.equal(snapshot.errorCount, 0);
+  assert.equal(snapshot.plugins.get("placeholderapi").build, 271);
+  assert.match(formatLatestVersions(snapshot, { id: "cmi" }, "all"), /PlaceholderAPI.*2\.12\.4-DEV-271.*Maven metadata/i);
+  assert.deepEqual(getVersionAttentionSummary(snapshot).updateKeys, ["plugin:placeholderapi"]);
+  assert.deepEqual(requests.sort(), [
+    plugin.versionSource.url,
+    "https://repo.helpch.at/releases/me/clip/placeholderapi/maven-metadata.xml",
+    "https://repo.helpch.at/snapshots/me/clip/placeholderapi/maven-metadata.xml",
+  ]);
+  dev = "2.12.4-DEV-269";
+  const behind = await service.refreshUpstream();
+  assert.equal(behind.failureReasons.get("plugin:placeholderapi"), 522);
+  assert.equal(behind.plugins.get("placeholderapi").build, 271);
+  assert.equal(behind.plugins.get("placeholderapi").stale, true);
+  badMetadata = true;
+  const spoofed = await service.refreshUpstream();
+  assert.equal(spoofed.plugins.get("placeholderapi").build, 271);
+  assert.equal(spoofed.plugins.get("placeholderapi").stale, true);
+  badMetadata = false;
+  time += 300_000;
+  release = "2.12.4";
+  const stable = await service.refreshUpstream();
+  assert.equal(stable.plugins.get("placeholderapi").version, "2.12.4");
+  assert.equal(stable.plugins.get("placeholderapi").build, undefined);
+  recovered = true;
+  time += 300_000; // Permit the Jenkins recovery probe.
+  requests.length = 0;
+  const live = await service.refreshUpstream();
+  assert.equal(live.plugins.get("placeholderapi").build, 272);
+  assert.deepEqual(requests, [plugin.versionSource.url]);
+});
+
 test("PlaceholderAPI CI checks accept release and DEV jars while excluding classifier artifacts", async () => {
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-papi-"));
   let service;

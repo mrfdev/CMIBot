@@ -1,4 +1,9 @@
+const DEV_BUILD = /^(\d+(?:\.\d+)+)-DEV-\d+$/i;
+
 export function compareVersions(left, right) {
+  // A final release replaces the numbered Jenkins builds for that release.
+  if (String(left).match(DEV_BUILD)?.[1] === String(right)) return -1;
+  if (String(right).match(DEV_BUILD)?.[1] === String(left)) return 1;
   const toParts = (value) =>
     String(value)
       .split(/[.-]/)
