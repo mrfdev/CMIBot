@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  checkAndPromoteDownloads,
+  installCandidates,
+  scanDownloads,
+  summary,
+  verifyDownloads,
+  verifyStartup,
+} from "../scripts/plugin-downloads.mjs";
+
+const cmi = { id: "cmi", pluginName: "CMI", label: "CMI", resourceId: 3742, version: "9.8.12.3", jar: "CMI-9.8.12.3.jar" };
+const origin = new URL("https://www.spigotmc.org/resources/cmi.3742/download?version=1234");
+const papi = {
+  id: "placeholderapi", pluginName: "PlaceholderAPI", label: "PlaceholderAPI", version: "2.12.4-DEV-270", build: 270,
+  jar: "PlaceholderAPI-2.12.4-DEV-build-270.jar",
+  versionSource: {
+    type: "jenkins-artifact", url: "https://ci.extendedclip.com/job/PlaceholderAPI/lastSuccessfulBuild/api/json",
+    artifactPattern: "^PlaceholderAPI-([0-9]+(?:\\.[0-9]+)+(?:-DEV-[0-9]+)?)\\.jar$",
+  },
+};
+
+async function fixture(t, plugins = [cmi]) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-downloads-test-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const downloads = path.join(root, "Downloads");
+  const template = path.join(root, "servers/_template-Paper-26.3/plugins");
+  const clone = path.join(root, "servers/Paper-26.3/plugins");
+  const source = path.join(root, "source");
+  for (const dir of [downloads, template, clone, source, "data", "runtime-exporter"]) {
+    await fs.mkdir(path.resolve(root, dir), { recursive: true });
+  }
+  const catalog = { paper: { version: "26.3", build: 277, channel: "STABLE" }, plugins, companions: [] };
+  const manifest = { schemaVersion: 1, javaTarget: 25, javaTestTarget: 27, paperVersion: "26.3", paperChannel: "STABLE", paperBuild: 277 };
+  const pin = (overrides = {}) => fs.writeFile(path.join(root, "runtime-exporter/compatibility.json"), JSON.stringify({ ...manifest, ...overrides }));
+  await pin();
+  await fs.writeFile(path.join(root, "data/versions.json"), JSON.stringify(catalog));
+  async function jar(file, version, { name = "CMI", main = "Example", body = "fixture", extra = "" } = {}) {
+    await fs.writeFile(path.join(source, "plugin.yml"), `name: ${name}\nversion: '${version}'\nmain: "${main}"\n${extra}`);
+    await fs.writeFile(path.join(source, "Example.class"), body);
+    execFileSync("zip", ["-q", path.resolve(downloads, file), "plugin.yml", "Example.class"], { cwd: source });
+  }
+  for (const p of plugins) await jar(path.join(template, p.jar), p.version, { name: p.pluginName });
+  const scan = (originFor = () => origin) => scanDownloads(root, { downloads, originFor });
+  return { root, template, clone, downloads, jar, scan, pin, catalog };
+}
+
+test("only higher releases of installed plugins qualify, selected numerically from their contents", async (t) => {
+  const { root, jar, scan, downloads } = await fixture(t);
+  await jar("CMI-9.8.12.3.jar", "9.8.12.3", { body: "same release, different bytes" });
+  await jar("CMI-9.8.12.2.jar", "9.8.12.2");
+  await jar("paper-26.4-500.jar", "9.8.12.20");
+  await jar("CMI-API9.8.12.10.jar", "9.8.12.10");
+  await jar("Other.jar", "9.8.12.12");
+  await jar("CMILib1.6.1.7.jar", "1.6.1.7", { name: "CMILib" });
+  await fs.symlink(path.join(downloads, "Other.jar"), path.join(downloads, "CMI-9.8.12.12.jar"));
+  const empty = await scan();
+  assert.deepEqual(summary(empty), { inspected: 2, candidates: [], blocked: [] });
+  await verifyDownloads(root, empty, () => assert.fail("Unchanged downloads must not cause requests"));
+  await jar("CMI-9.8.12.9.jar", "9.8.12.9");
+  await jar("CMI-9.8.12.10 (1).jar", "9.8.12.10");
+  const selected = await scan();
+  assert.equal(selected.candidates.length, 1);
+  assert.equal(selected.candidates[0].jar, "CMI-9.8.12.10.jar");
+  assert.doesNotMatch(JSON.stringify(summary(selected)), /download\?|spigotmc|bytes|fixture/);
+  await fs.copyFile(path.join(downloads, "CMI-9.8.12.10 (1).jar"), path.join(downloads, "CMI-9.8.12.10.jar"));
+  assert.equal((await scan()).candidates.length, 1);
+  await jar("CMI-9.8.12.10 2.jar", "9.8.12.10", { body: "conflict" });
+  const conflict = await scan();
+  assert.equal(conflict.candidates.length, 0);
+  assert.match(conflict.blocked[0].reason, /Different JARs/);
+});
+
+test("incomplete, mislabeled and unexpected plugin identities never qualify", async (t) => {
+  const { jar, scan, downloads } = await fixture(t);
+  await fs.writeFile(path.join(downloads, "CMI-9.8.12.4.jar"), "not a jar");
+  await jar("CMI-9.8.12.5.jar", "9.8.12.5", { name: "Other" });
+  await jar("CMI-9.8.12.6.jar", "9.8.12.6", { main: "Another" });
+  await jar("CMI-9.8.12.7.jar", "9.8.12.7", { extra: "version: 9.9.9.9\n" });
+  await jar("CMI.jar", "9.8.12.8-ALPHA");
+  const plan = await scan();
+  assert.equal(plan.candidates.length, 0);
+  assert.equal(plan.blocked.length, 5);
+});
+
+test("only stable Paper 26.3 with no downgrade and the catalog inventory can be used", async (t) => {
+  const { scan, pin, template } = await fixture(t);
+  for (const change of [{ paperVersion: "26.4" }, { paperVersion: "26.3.1" }, { paperChannel: "ALPHA" }, { paperBuild: 276 }]) {
+    await pin(change);
+    await assert.rejects(scan(), /stable 26.3/);
+  }
+  await pin({ paperBuild: 278 });
+  await fs.writeFile(path.join(template, "duplicate.jar"), "unexpected");
+  await assert.rejects(scan(), /inventory/);
+});
+
+test("paid JARs need the right resource origin plus confirmed release, even if Spiget lags", async (t) => {
+  const { root, jar, scan } = await fixture(t);
+  await jar("CMI-9.8.12.4.jar", "9.8.12.4");
+  for (const domain of [null, new URL("https://www.spigotmc.org/resources/cmi.37421/download"), new URL("https://other.invalid/resources/cmi.3742/download")]) {
+    await assert.rejects(verifyDownloads(root, await scan(() => domain), () => assert.fail()), /origin/);
+  }
+  const plan = await scan();
+  const calls = [];
+  await verifyDownloads(root, plan, async (url) => {
+    calls.push(new URL(url).hostname);
+    return url.includes("spiget") ? Response.json({ name: "9.8.12.3" }) : Response.json({ id: 3742, current_version: "9.8.12.4" });
+  });
+  assert.deepEqual(calls, ["api.spiget.org", "api.spigotmc.org"]);
+  await assert.rejects(verifyDownloads(root, plan, async () => Response.json({ name: "9.8.12.5" })), /confirmed release/);
+});
+
+test("LuckPerms only accepts the matching Bukkit artifact and a changed file cannot replace the verified bytes", async (t) => {
+  const lp = {
+    id: "luckperms", pluginName: "LuckPerms", label: "LuckPerms", version: "5.5.9", jar: "LuckPerms-Bukkit-5.5.9.jar",
+    versionSource: { type: "luckperms-metadata", url: "https://metadata.luckperms.net/data/all" },
+  };
+  const { root, clone, template, jar, scan, downloads } = await fixture(t, [lp]);
+  const name = "LuckPerms-Bukkit-5.5.10.jar";
+  await jar(name, "5.5.10", { name: "LuckPerms" });
+  await jar("LuckPerms-Velocity-5.5.11.jar", "5.5.11", { name: "LuckPerms" });
+  const url = "https://download.luckperms.net/1234/bukkit/loader/" + name;
+  const plan = await scan(() => new URL(url));
+  assert.equal(plan.inspected, 1);
+  const verified = await fs.readFile(path.join(downloads, name));
+  await verifyDownloads(root, plan, async (input, options) => {
+    assert.equal(options.redirect, "error");
+    if (input === lp.versionSource.url) return Response.json({ version: "5.5.10" });
+    assert.equal(input, url);
+    return new Response(verified);
+  });
+  await fs.writeFile(path.join(downloads, name), "different file after preflight");
+  await fs.copyFile(path.join(template, lp.jar), path.join(clone, lp.jar));
+  await installCandidates(clone, plan);
+  assert.deepEqual(await fs.readFile(path.join(clone, name)), verified);
+  assert.deepEqual(await fs.readdir(template), [lp.jar]);
+});
+
+test("PlaceholderAPI uses the verified Jenkins build, including a final after DEV, and exact artifact bytes", async (t) => {
+  const { root, jar, scan } = await fixture(t, [papi]);
+  await jar("PlaceholderAPI-2.12.4-DEV-271.jar", "2.12.4-DEV-271", { name: "PlaceholderAPI" });
+  assert.equal((await scan()).candidates[0].jar, "PlaceholderAPI-2.12.4-DEV-build-271.jar");
+  await jar("PlaceholderAPI-2.12.4.jar", "2.12.4", { name: "PlaceholderAPI" });
+  const plan = await scan(() => new URL("https://ci.extendedclip.com/job/PlaceholderAPI/272/artifact/build/libs/PlaceholderAPI-2.12.4.jar"));
+  assert.equal(plan.candidates[0].jar, "PlaceholderAPI-2.12.4-build-272.jar");
+  const request = (bytes) => async (url) => url.endsWith("json")
+    ? Response.json({ number: 272, artifacts: [{ fileName: "PlaceholderAPI-2.12.4.jar" }] }) : new Response(bytes);
+  await verifyDownloads(root, plan, request(plan.candidates[0].bytes));
+  await assert.rejects(verifyDownloads(root, plan, request("unexpected")), /official artifact/);
+});
+
+const startup = "[CMI] Enabling CMI v9.8.12.4\nDone (1.0s)!\n[LookupRuntimeExporter] LOOKUP_EXPORT_COMPLETE entries=23 warnings=0\nStopping server\n";
+test("promotion only follows all checks on the disposable copy and keeps the original JAR for rollback", async (t) => {
+  const { root, template, clone, jar, scan, downloads, catalog } = await fixture(t);
+  await jar("CMI-9.8.12.4.jar", "9.8.12.4");
+  const plan = await scan();
+  const [item] = plan.candidates;
+  await verifyDownloads(root, plan, async () => Response.json({ name: item.version }));
+  const target = { ...catalog, plugins: [{ ...cmi, version: item.version, jar: item.jar }] };
+  await fs.copyFile(path.join(template, cmi.jar), path.join(clone, cmi.jar));
+  await fs.writeFile(path.join(clone, "LookupRuntimeExporter.jar"), "");
+  await installCandidates(clone, plan);
+  for (const file of ["refresh-last.log", "smoke-java27-last.log"]) await fs.writeFile(path.join(root, "servers", file), startup);
+  const gates = ["check", "check:paper", "smoke:java27"];
+  for (const fail of gates) {
+    const calls = [];
+    await assert.rejects(checkAndPromoteDownloads(root, plan, target, async (_, script) => {
+      calls.push(script);
+      if (script === fail) throw new Error("forced failure");
+    }), /forced failure/);
+    assert.deepEqual(calls, gates.slice(0, gates.indexOf(fail) + 1));
+    assert.deepEqual(await fs.readdir(template), [cmi.jar]);
+  }
+  const pass = async () => {};
+  await assert.rejects(checkAndPromoteDownloads(root, plan, catalog, pass), /Unexpected plugin/);
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, pass), /catalog changed/);
+  await fs.writeFile(path.join(root, "data/versions.json"), JSON.stringify(target));
+  assert.throws(() => verifyStartup(startup.replace("Done", "[CMI] Disabling CMI v9.8.12.4\nDone"), target.plugins), /stay enabled/);
+  assert.throws(() => verifyStartup(startup.replace("12.4", "12.40"), target.plugins), /stay enabled/);
+  assert.throws(() => verifyStartup("[00:00:00 ERROR]: [CMI] Failure\n" + startup, target.plugins), /Unexpected Paper error/);
+  assert.throws(() => verifyStartup(startup.replace("LOOKUP_EXPORT_COMPLETE", "failed"), target.plugins), /Incomplete/);
+  await fs.writeFile(path.join(clone, item.jar), "modified by a failed update");
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, pass), /changed during the refresh/);
+  assert.deepEqual(await fs.readdir(template), [cmi.jar]);
+  await fs.writeFile(path.join(clone, item.jar), item.bytes);
+  await checkAndPromoteDownloads(root, plan, target, pass);
+  assert.deepEqual(await fs.readdir(template), [item.jar]);
+  assert.deepEqual(await fs.readFile(path.join(template, item.jar)), await fs.readFile(path.join(downloads, item.jar)));
+  const archive = path.join(root, "servers/plugin-archive");
+  const [batch] = await fs.readdir(archive);
+  assert.deepEqual(await fs.readdir(path.join(archive, batch, "previous")), [cmi.jar]);
+});

@@ -1271,6 +1271,8 @@ export function createVersionService(config, dependencies = {}) {
     },
     prepareReload,
     refreshUpstream,
+    // Operator preflight checks one candidate without starting timers or polling the entire catalog.
+    checkPluginRelease: checkPlugin,
     getSnapshot,
     getVersionChanges(plugin, scope = "context") {
       return versionChangesService.resolve(getSnapshot(), plugin, scope);

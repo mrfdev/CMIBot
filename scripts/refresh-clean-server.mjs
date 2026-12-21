@@ -7,6 +7,13 @@ import { buildRuntimeExporter } from "./build-runtime-exporter.mjs";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
 import { writeGeneratedJarIndexes } from "./plugin-jar-indexes.mjs";
 import {
+  checkAndPromoteDownloads,
+  installCandidates,
+  scanDownloads,
+  summary,
+  verifyDownloads,
+} from "./plugin-downloads.mjs";
+import {
   assertJavaFeature,
   javaProcessEnvironment,
   readRuntimeCompatibility,
@@ -14,6 +21,7 @@ import {
   runtimeServerPaths,
 } from "./runtime-compatibility.mjs";
 import { writeVersionCatalog } from "./version-catalog.mjs";
+import { verifyServer } from "./verify-paper-compatibility.mjs";
 
 const execFileAsync = promisify(execFile);
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -431,6 +439,17 @@ async function retainFailedClone() {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 1 || args[0] !== "--downloads")) {
+    throw new Error("Usage: npm run refresh:data [-- --downloads]");
+  }
+  // Verify downloads before moving the old clone or running any plugin code.
+  const plan = args.includes("--downloads") ? await scanDownloads(workspaceRoot) : null;
+  if (plan) {
+    console.log("[refresh] Plugin Downloads scan", JSON.stringify(summary(plan)));
+    await verifyServer(templateDirectory, compatibility, { requireApi: false });
+    await verifyDownloads(workspaceRoot, plan);
+  }
   const javaBinary = await resolveJavaTool(compatibility, {
     feature: compatibility.javaTestTarget,
     tool: "java",
@@ -453,6 +472,7 @@ async function main() {
 
     console.log(`[refresh] Cloning immutable template into ${serverDirectory}`);
     await cloneTemplate();
+    if (plan) await installCandidates(path.join(serverDirectory, "plugins"), plan);
     await patchPaperLibraries(javaBinary, compatibility.paperJar);
     console.log("[refresh] Building the internal runtime metadata exporter...");
     const runtimeExporterJar = await buildRuntimeExporter(workspaceRoot, serverDirectory);
@@ -490,6 +510,8 @@ async function main() {
     for (const plugin of catalog.plugins) {
       console.log(`[refresh] ${plugin.label}: ${plugin.version}`);
     }
+    // Keep both restoration backups until the complete validation suite has passed.
+    if (plan) await checkAndPromoteDownloads(workspaceRoot, plan, catalog);
     refreshCompleted = true;
   } catch (error) {
     console.error(`[refresh] ${error instanceof Error ? error.message : error}`);

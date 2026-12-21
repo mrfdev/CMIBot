@@ -195,6 +195,8 @@ For a plugin update, preserve or remove the superseded jar so `plugins/` contain
 
 `data/versions.json` is the authoritative record of the clean snapshot versions. It is regenerated from verified jar metadata during every successful refresh, so plugin versions are intentionally not hardcoded in this README.
 
+On the operator Mac, `node scripts/plugin-downloads.mjs scan` previews newer installed-plugin releases in `~/Downloads` without network requests or changes to the folder. The [daily refresh procedure](docs/daily-plugin-refresh.md) uses `npm run refresh:data -- --downloads` to verify those releases, test them on a disposable stable Paper 26.3 server and archive the previous template plugins after all checks pass. The ordinary refresh command below continues to use the installed JARs.
+
 The maintained test template uses PaperScript's `STABLE` channel, same-version build upgrades, and the fixed `Paper-{version}.jar` filename. Cross-version automatic upgrades are disabled to keep the template on the maintained 26.3 line. The refresh and smoke commands run the installed, pinned build without automatically upgrading it. Its broad process-name fallback is disabled because another project can legitimately run a jar with the same name; exact test-port detection remains enabled. This remains a disposable compatibility test setup.
 
 Run the complete refresh with:
