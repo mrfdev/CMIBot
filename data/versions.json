@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-24T07:52:15.131Z",
+  "generatedAt": "2026-12-24T08:06:41.765Z",
   "sourceServer": "servers/Paper-26.3",
   "paper": {
     "id": "paper",
@@ -73,8 +73,8 @@
       "id": "luckperms",
       "label": "LuckPerms",
       "pluginName": "LuckPerms",
-      "version": "5.5.96",
-      "jar": "LuckPerms-Bukkit-5.5.96.jar",
+      "version": "5.5.98",
+      "jar": "LuckPerms-Bukkit-5.5.98.jar",
       "contextId": null,
       "shared": false,
       "tracked": false,
