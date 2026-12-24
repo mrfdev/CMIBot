@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-23T07:58:21.926Z",
+  "generatedAt": "2026-12-24T07:52:15.131Z",
   "sourceServer": "servers/Paper-26.3",
   "paper": {
     "id": "paper",
     "label": "Paper",
     "version": "26.3",
-    "build": 277,
+    "build": 278,
     "channel": "STABLE",
     "jar": "Paper-26.3.jar",
-    "sha256": "7b1ede07ecd07adea3b6fa1f6438a4e05c9ad7884306f9f91529e702be66c425",
+    "sha256": "4f241ca112ac83c862ef6ccb06fa9b6f89a2e65a3ca20d0d3e0ab90815683a80",
     "apiVersion": "26.3",
-    "apiCoordinate": "26.3.build.277-stable",
+    "apiCoordinate": "26.3.build.278-stable",
     "javaTarget": 25,
     "exporterVersion": "1.0.1",
     "projectUrl": "https://papermc.io/downloads/paper"
