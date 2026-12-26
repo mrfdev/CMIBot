@@ -27,7 +27,7 @@ Only a successful batch can replace the template plugin directory. The old direc
 
 ## Publish only after review
 
-Review the generated configs, English locales, indexes and catalog. Check CMI `info.WarmUp`, `command.aliaseditor` and `command.armorstand`. Preserve genuine changes. Follow the normal snapshot procedure for proven generation noise and repeat affected checks after edits. On a failed review restore the backups, including the previous template. Never advance `generatedAt` by hand.
+Review the generated configs, English locales, indexes and catalog. The [snapshot policy](../src/snapshotPolicy.js) permits selected fresh-install YAML files only. Review any new configuration families before adding them. Keep saves, player caches, transaction logs and custom server examples out even when empty. Check CMI `info.WarmUp`, `command.aliaseditor` and `command.armorstand`. Preserve genuine changes. Follow the normal snapshot procedure for proven generation noise and repeat affected checks after edits. On a failed review restore the backups, including the previous template. Never advance `generatedAt` by hand.
 
 Run `git diff --check`. Stage only reviewed snapshot changes and any intentional Paper pin changes. Run `git diff --cached --check` and `npm run check:public` on those staged files before committing. Keep downloaded JARs, receipts, backups and logs out of Git. Push over HTTPS, verify the revision, then use `./scripts/remote update` followed by `./scripts/remote deploy`. Deployment already restarts the single managed bot and rolls back on failed health checks. Do not restart a second time.
 

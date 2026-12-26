@@ -226,7 +226,7 @@ Include and exclude globs are always resolved inside the repository workspace.
 
 | Variable | Type | Required | Exposure | Default | Description |
 | --- | --- | --- | --- | --- | --- |
-| `RESIDENCE_LOOKUP_INCLUDE_GLOBS` | relative-glob-list | no | public | `ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml,ResidencePlugin/ShopVotes.yml` | Comma-separated include globs for the config profile. |
+| `RESIDENCE_LOOKUP_INCLUDE_GLOBS` | relative-glob-list | no | public | `ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml` | Comma-separated include globs for the config profile. |
 | `RESIDENCE_LOOKUP_EXCLUDE_GLOBS` | relative-glob-list | no | public | (blank) | Comma-separated exclude globs for the config profile. |
 | `RESIDENCE_LANGUAGE_INCLUDE_GLOBS` | relative-glob-list | no | public | `ResidencePlugin/Language/English.yml` | Comma-separated include globs for the language profile. |
 | `RESIDENCE_LANGUAGE_EXCLUDE_GLOBS` | relative-glob-list | no | public | (blank) | Comma-separated exclude globs for the language profile. |

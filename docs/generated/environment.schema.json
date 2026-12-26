@@ -1007,7 +1007,7 @@
       "description": "Comma-separated include globs for the config profile.",
       "x-value-type": "relative-glob-list",
       "x-sensitivity": "public",
-      "default": "ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml,ResidencePlugin/ShopVotes.yml"
+      "default": "ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml"
     },
     "RESIDENCE_LOOKUP_EXCLUDE_GLOBS": {
       "type": "string",

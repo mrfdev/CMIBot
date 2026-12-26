@@ -198,7 +198,7 @@ export const pluginProfileMetadata = Object.freeze([
         "yaml",
         "RESIDENCE_LOOKUP_INCLUDE_GLOBS",
         "RESIDENCE_LOOKUP_EXCLUDE_GLOBS",
-        "ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml,ResidencePlugin/ShopVotes.yml",
+        "ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml",
       ),
       profile(
         "language",

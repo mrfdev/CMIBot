@@ -53,6 +53,16 @@ test("source discovery preserves overlapping globs, exclusions and hidden-file b
   assert.deepEqual(await discoverSourceFiles(root, ["Plugin/Logs/private.yml"], ["**/Logs/**"]), []);
 });
 
+test("wildcards and explicit profile overrides cannot include private state or unused samples", async (t) => {
+  const excluded = [
+    "Plugin/sellLogs/month.yml", "Plugin/Saves/Warps.yml", "Plugin/skinsCache.yml",
+    "Plugin/CustomAlias/staff.yml", "Plugin/Dialogs/Example.yml", "Plugin/ShopVotes.yml",
+  ];
+  const root = await makeWorkspace(t, ["Plugin/Settings/Alias.yml", ...excluded]);
+  assert.deepEqual(await discoverSourceFiles(root, ["Plugin/**/*.yml"]), ["Plugin/Settings/Alias.yml"]);
+  assert.deepEqual(await discoverSourceFiles(root, excluded), []);
+});
+
 test("source discovery skips symlink files and directory paths, including explicit paths", async (t) => {
   const root = await makeWorkspace(t, ["Plugin/config.yml"]);
   const outside = await makeWorkspace(t, ["private.yml", "nested/private.yml"]);

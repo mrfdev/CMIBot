@@ -214,14 +214,16 @@ The refresh script performs these steps:
 5. Builds `LookupRuntimeExporter` with JDK 25 against the API coordinate in `runtime-exporter/compatibility.json`, verifies Java 25 class bytecode, and places the jar in the disposable clone only.
 6. Starts the disposable Paper server on Oracle JDK 27 with a 2 GB heap ceiling. Both refresh and smoke runs require the configured exporter to enable and the server to reach its ready state.
 7. Runs the exporter after every plugin is initialized, waits for its explicit completion marker, then sends a clean `stop` and requires a successful shutdown.
-8. Verifies every core config and English locale exists, then synchronizes generated Zrips config, locale, text, JSON, and image files into the plugin directories.
+8. Verifies every core config and English locale exists, then copies only reviewed YAML configuration and language files into the plugin directories.
 9. Regenerates supplemental command, permission, and placeholder indexes from runtime metadata, with each jar's `plugin.yml` as a fallback for root commands and declared permissions.
 10. Writes `data/versions.json` from Paper state and every jar's `plugin.yml` metadata. The internal exporter is excluded from this catalog.
 11. Removes the temporary backup only after the entire refresh succeeds.
 
 Before synchronization, the workflow also backs up every managed repository plugin tree and `data/versions.json`. If startup, synchronization, index generation, or version generation fails, both the previous working server and repository lookup data are restored automatically; the failed clone is retained under `servers/Paper-26.3.failed-*` for diagnosis.
 
-The refresh skips runtime databases, transaction logs, backups and private keys. It stops before copying populated save or player-cache templates. Curated files under each plugin’s `data/` directory are preserved. Only `generated-commands.log`, `generated-permissions.log` and `generated-placeholders.log` are rebuilt automatically.
+The [snapshot policy](src/snapshotPolicy.js) lists the generated files that a refresh may copy. Review new plugin output before adding a path. Saves, skin caches, sales logs, votes, signs, boosts and ownership records stay out even when empty. Search also skips these paths and CMI custom aliases, custom text, dialogs and kits, including when a local search pattern names them explicitly. The standard alias settings and the Jobs option reference remain searchable.
+
+Curated files under each plugin’s `data/` directory are preserved. Only `generated-commands.log`, `generated-permissions.log` and `generated-placeholders.log` are rebuilt automatically.
 
 Curated entries always win when a generated key describes the same command, permission, or placeholder. Generated entries fill missing coverage, while variable spellings such as `$1` and `[playerName]` are normalized for deduplication. This keeps hand-written descriptions and examples intact without losing newly added upstream entries.
 
@@ -682,7 +684,7 @@ VERSION_CHECK_ENABLED=false npm run lookup -- bottledexp stats
 
 ## Git Safety
 
-Before committing, stage only reviewed files and run `git diff --cached --check` and `npm run check:public`. The latter reads the Git index. It checks known private paths, links, populated runtime templates and selected sensitive patterns in plugin data. It cannot certify every file or remove anything from history. CI repeats this check **after** upload, so local review is essential.
+Before committing, stage only reviewed files and run `git diff --cached --check` and `npm run check:public`. The latter reads the Git index. It rejects private paths, links, unapproved plugin files and selected sensitive patterns in plugin data. It cannot certify every file or remove anything from history. CI repeats this check **after** upload, so local review is essential.
 
 Review generated defaults and translations for permission to redistribute them. The bot’s license applies to its own code. Keep private or unapproved data out of public revisions. If public source links are disabled or become inaccessible, Discord can still show the indexed file and line information.
 

@@ -1,5 +1,6 @@
 import { glob, lstat } from "node:fs/promises";
 import path from "node:path";
+import { isExcludedSnapshotPath } from "./snapshotPolicy.js";
 
 function assertRelativePath(value) {
   const normalized = typeof value === "string" ? value.replace(/\\/g, "/") : "";
@@ -59,6 +60,9 @@ export async function discoverSourceFiles(workspaceRoot, includeGlobs, excludeGl
       return true;
     }
     const relativePath = path.relative(root, path.join(entry.parentPath, entry.name));
+    if (isExcludedSnapshotPath(entry.isDirectory() ? `${relativePath}/` : relativePath)) {
+      return true;
+    }
     return excludedPatterns.some((pattern) =>
       path.matchesGlob(relativePath, pattern) ||
       (entry.isDirectory() && path.matchesGlob(`${relativePath}${path.sep}`, pattern)),

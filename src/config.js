@@ -724,7 +724,7 @@ function buildResidenceProfiles() {
       sharedProfileName: "config",
       include: parseCsv(
         process.env.RESIDENCE_LOOKUP_INCLUDE_GLOBS ??
-          "ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml,ResidencePlugin/ShopVotes.yml",
+          "ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml",
       ),
       exclude: parseCsv(process.env.RESIDENCE_LOOKUP_EXCLUDE_GLOBS),
     }),

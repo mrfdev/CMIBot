@@ -47,7 +47,7 @@ Generated from `src/configMetadata.js`. All paths are repository-relative globs;
 
 | Profile | Source | Include variable | Default includes | Exclude variable | Default excludes |
 | --- | --- | --- | --- | --- | --- |
-| `config` | yaml | `RESIDENCE_LOOKUP_INCLUDE_GLOBS` | `ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml,ResidencePlugin/ShopVotes.yml` | `RESIDENCE_LOOKUP_EXCLUDE_GLOBS` | (none) |
+| `config` | yaml | `RESIDENCE_LOOKUP_INCLUDE_GLOBS` | `ResidencePlugin/config.yml,ResidencePlugin/groups.yml,ResidencePlugin/flags.yml` | `RESIDENCE_LOOKUP_EXCLUDE_GLOBS` | (none) |
 | `language` | yaml | `RESIDENCE_LANGUAGE_INCLUDE_GLOBS` | `ResidencePlugin/Language/English.yml` | `RESIDENCE_LANGUAGE_EXCLUDE_GLOBS` | (none) |
 | `placeholder` | log | `RESIDENCE_PLACEHOLDER_INCLUDE_GLOBS` | `ResidencePlugin/data/placeholders.log,ResidencePlugin/data/generated-placeholders.log` | `RESIDENCE_PLACEHOLDER_EXCLUDE_GLOBS` | (none) |
 | `command` | log | `RESIDENCE_COMMAND_INCLUDE_GLOBS` | `ResidencePlugin/data/commands.log,ResidencePlugin/data/generated-commands.log` | `RESIDENCE_COMMAND_EXCLUDE_GLOBS` | (none) |

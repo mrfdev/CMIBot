@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildRuntimeExporter } from "./build-runtime-exporter.mjs";
-import { assertEmptyTemplate, isPrivatePath, isStateTemplate } from "./check-public-data.mjs";
+import { isExcludedSnapshotPath, isGeneratedSource } from "../src/snapshotPolicy.js";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
 import { writeGeneratedJarIndexes } from "./plugin-jar-indexes.mjs";
 import {
@@ -30,7 +30,6 @@ const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = path.resolve(scriptDirectory, "..");
 const compatibility = await readRuntimeCompatibility(workspaceRoot);
 const { serversRoot, templateDirectory, serverDirectory } = runtimeServerPaths(workspaceRoot, compatibility);
-const allowedExtensions = new Set([".json", ".png", ".txt", ".yaml", ".yml"]);
 const exporterTimeoutMs = 60_000;
 
 function assertSafeServerPath(candidate, { allowTemplate = false } = {}) {
@@ -134,22 +133,18 @@ async function patchPaperLibraries(javaBinary, paperJar) {
   }
 }
 
-function shouldCopyGeneratedFile(relativePath) {
-  return !isPrivatePath(relativePath) && allowedExtensions.has(path.extname(relativePath).toLowerCase());
-}
-
-async function collectGeneratedFiles(root, current = root) {
+async function collectGeneratedFiles(root, target, current = root) {
   const files = [];
   for (const entry of await fs.readdir(current, { withFileTypes: true })) {
     const absolutePath = path.join(current, entry.name);
     const relativePath = path.relative(root, absolutePath);
     if (entry.isDirectory()) {
-      if (!isPrivatePath(`${relativePath}/`)) {
-        files.push(...(await collectGeneratedFiles(root, absolutePath)));
+      if (!isExcludedSnapshotPath(`${relativePath}/`)) {
+        files.push(...(await collectGeneratedFiles(root, target, absolutePath)));
       }
       continue;
     }
-    if (entry.isFile() && shouldCopyGeneratedFile(relativePath)) {
+    if (entry.isFile() && isGeneratedSource(path.join(target, relativePath))) {
       files.push(relativePath);
     }
   }
@@ -177,12 +172,7 @@ async function syncGeneratedPlugin(definition) {
     throw new Error(`${definition.label} did not generate ${sourceDirectory}`);
   }
 
-  const files = await collectGeneratedFiles(sourceDirectory);
-  for (const relativePath of files) {
-    if (isStateTemplate(path.join(definition.targetDirectory, relativePath))) {
-      assertEmptyTemplate(await fs.readFile(path.join(sourceDirectory, relativePath), "utf8"));
-    }
-  }
+  const files = await collectGeneratedFiles(sourceDirectory, definition.targetDirectory);
   await clearGeneratedTarget(targetDirectory);
   for (const relativePath of files) {
     const sourcePath = path.join(sourceDirectory, relativePath);
@@ -210,7 +200,7 @@ async function validateGeneratedData() {
     }
     for (const requiredFile of definition.requiredGeneratedFiles ?? []) {
       const requiredPath = path.join(sourceDirectory, requiredFile);
-      if (!(await pathExists(requiredPath))) {
+      if (!isGeneratedSource(path.join(definition.targetDirectory, requiredFile)) || !(await pathExists(requiredPath))) {
         throw new Error(`${definition.label} did not generate required clean file ${requiredPath}`);
       }
     }

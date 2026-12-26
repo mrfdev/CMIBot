@@ -14,7 +14,7 @@ This file records material LookupBot changes by ship date. User-facing examples 
 ### Maintenance and privacy
 
 - Align CI and the supported runtime with Node.js 26.15.1 LTS. Use the built-in environment parser, Discord.js 14.29.0 and compatible locked dependencies. Disable install hooks in CI and deployments.
-- Check staged files for private runtime data. Reject populated player templates during snapshot synchronization. Reuse the tested Paper startup, export and shutdown checks during refresh.
+- Limit clean snapshots to reviewed configuration and locale files plus lookup indexes. Exclude player state even when empty and remove unused CMI examples. Check staged files for private runtime data. Reuse the tested Paper startup, export and shutdown checks during refresh.
 - Limit audit fields for AI requests, remove embedded source URLs from local model evidence and enforce the response byte cap while streaming.
 
 ## 2026-10-11
