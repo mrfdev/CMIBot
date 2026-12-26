@@ -250,6 +250,7 @@ function collectPendingResources(snapshot, plugin, scope) {
   }
 
   const resources = [];
+  let incomplete = false;
   const catalog = snapshot.catalog;
   const candidatePlugins = scope === "all"
     ? catalog.plugins
@@ -259,12 +260,14 @@ function collectPendingResources(snapshot, plugin, scope) {
 
   for (const entry of candidatePlugins) {
     const upstream = snapshot.plugins.get(entry.id);
+    if ((entry.resourceId || entry.versionSource) && (!upstream?.version || upstream.stale)) incomplete = true;
     if (upstream?.version && comparePluginRelease(entry, upstream) < 0) {
       resources.push(makeResource("plugin", entry, upstream));
     }
   }
 
   const paper = snapshot.paper;
+  if (!paper?.version || !paper.build || paper.stale) incomplete = true;
   if (paper?.version && paper?.build) {
     const sameVersion = String(catalog.paper.version) === String(paper.version);
     const comparison = sameVersion
@@ -278,6 +281,7 @@ function collectPendingResources(snapshot, plugin, scope) {
   if (scope === "all") {
     for (const entry of catalog.companions ?? []) {
       const upstream = snapshot.companions.get(entry.id);
+      if (entry.version && entry.versionSource && (!upstream?.version || upstream.stale)) incomplete = true;
       if (entry.version && upstream?.version && compareVersions(entry.version, upstream.version) < 0) {
         resources.push(makeResource("companion", entry, upstream));
       }
@@ -289,6 +293,7 @@ function collectPendingResources(snapshot, plugin, scope) {
   }
   return {
     status: "ready",
+    incomplete,
     resources: resources.slice(0, MAX_PENDING_RESOURCES),
     omittedResourceCount: Math.max(0, resources.length - MAX_PENDING_RESOURCES),
   };
@@ -602,6 +607,7 @@ export function createVersionChangesService(config, dependencies = {}) {
       scope,
       pluginLabel: plugin.label,
       changes,
+      incomplete: pendingResources.incomplete,
       omittedResourceCount: pendingResources.omittedResourceCount,
       errorCount: changes.filter((change) => change.error).length,
       releaseCount: changes.reduce((count, change) => count + change.releases.length, 0),
@@ -640,8 +646,13 @@ export function formatVersionChanges(report) {
     lines.push("", "Upstream checks are disabled, so no trusted version diff can be calculated.");
     return lines.join("\n");
   }
+  if (report.incomplete) {
+    lines.push("", "Some upstream checks are unavailable or using last-known versions. This comparison is incomplete.");
+  }
   if (!report.changes.length) {
-    lines.push("", "No tracked version changes are pending; the clean snapshot matches the latest checked versions.");
+    lines.push("", report.incomplete
+      ? "No newer versions were found in the available results."
+      : "No tracked version changes are pending.");
     return lines.join("\n");
   }
 

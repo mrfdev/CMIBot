@@ -602,6 +602,7 @@ function canonicalEntryKey(profileName, entry) {
 export async function loadEntriesFromLogProfile(profile, workspaceRoot, { sourceFiles } = {}) {
   const files = sourceFiles ?? (await loadProfileSourceSnapshot(profile, workspaceRoot)).files;
   const entries = [];
+  const missing = new Set(profile.requiredFiles);
   const curatedKeys = new Set();
   const generatedKeys = new Set();
   const sortedFiles = [...files].sort((left, right) => {
@@ -615,6 +616,8 @@ export async function loadEntriesFromLogProfile(profile, workspaceRoot, { source
     const isGenerated = isGeneratedIndexPath(relativePath);
     const parserType = getGeneratedParserType(relativePath) ?? profile.parserType ?? "commentBlocks";
     let parsedEntries = extractEntriesByParser(parserType, fileText, relativePath);
+    // Curated data can legitimately cover every entry in a generated file.
+    if (parsedEntries.length) missing.delete(relativePath);
     if (isGenerated) {
       parsedEntries = parsedEntries.filter((entry) => {
         const key = canonicalEntryKey(profile.name, entry);
@@ -639,5 +642,8 @@ export async function loadEntriesFromLogProfile(profile, workspaceRoot, { source
     }
   }
 
+  if (missing.size) {
+    throw new Error(`The ${profile.name} profile is missing a required generated index or it has no usable entries.`);
+  }
   return entries;
 }

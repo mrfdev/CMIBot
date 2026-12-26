@@ -9,6 +9,7 @@ const AUTHORIZATION_TOKEN_PATTERN = /\b(?:Bot|Bearer)\s+[A-Za-z0-9._~+/-]{8,}/i;
 const COMMON_API_TOKEN_PATTERN = /\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,})\b/;
 const DISCORD_TOKEN_PATTERN = /\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}\b/;
 const DISCORD_SNOWFLAKE_PATTERN = /\b\d{17,20}\b/;
+const SOURCE_URL_PATTERN = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.)[^\s<>"'`]+/gi;
 const ABSOLUTE_PRIVATE_PATH_PATTERN = /(?:^|\s)(?:\/(?:Users|home|private|var|etc|opt|tmp)(?:\/[^\s"'`]+)+|[A-Za-z]:\\[^\s"'`]+)/;
 const TRAVERSAL_PATTERN = /(?:^|[\s\\/])\.\.(?:[\\/]|$)/;
 const SENSITIVE_ASSIGNMENT_PATTERN =
@@ -192,11 +193,16 @@ export function collectGroundedEvidence({ question, plugin, config, searchCache,
   return prepareGroundedEvidence(candidates, { config, plugin, runtimeInfo });
 }
 
+function providerText(value) {
+  // FAQ snippets and titles can embed links in addition to the citation field.
+  return String(value ?? "").replace(SOURCE_URL_PATTERN, "<redacted URL>");
+}
+
 export function toProviderEvidence(evidence) {
   return (evidence ?? []).map(({ id, profileName, yamlPath, snippet }) => ({
     id,
     profile: profileName,
-    entry: yamlPath,
-    snippet,
+    entry: providerText(yamlPath),
+    snippet: providerText(snippet),
   }));
 }

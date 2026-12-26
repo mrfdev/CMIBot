@@ -131,6 +131,7 @@ test("PlaceholderAPI CI checks accept release and DEV jars while excluding class
     await execFileAsync("zip", ["-q", path.join(pluginsDirectory, "PlaceholderAPI-2.12.3-build-269.jar"), "plugin.yml"], { cwd: workspaceRoot });
     const catalog = await buildVersionCatalog(repositoryRoot, serverDirectory);
     catalog.paper.build = 1;
+    catalog.paper.channel = "STABLE";
     catalog.companions = [];
     const installed = catalog.plugins.find((entry) => entry.id === "placeholderapi");
     const shipped = JSON.parse(await fs.readFile(path.join(repositoryRoot, "data/versions.json"), "utf8"));

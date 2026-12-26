@@ -20,9 +20,9 @@ test("CI uses the selected Node 26 runtime for checks and the production depende
   assert.match(workflow, /  test:\n[\s\S]*?    runs-on: macos-latest/);
   assert.equal((workflow.match(/node-version-file: \.node-version/g) ?? []).length, 2);
   assert.doesNotMatch(workflow, /matrix:|node-version:/);
-  assert.match(workflow, /run: npm ci\n/);
+  assert.match(workflow, /run: npm run check:public/);
   assert.match(workflow, /run: npm run check:bot/);
-  assert.match(workflow, /run: npm ci --ignore-scripts/);
+  assert.equal((workflow.match(/run: npm ci --ignore-scripts/g) ?? []).length, 2);
   assert.match(workflow, /run: npm run audit:deps/);
 });
 
@@ -50,7 +50,7 @@ test("Dependabot covers GitHub Actions and the package declares the supported ru
   const lockfileMetadata = JSON.parse(lockfileContents);
 
   assert.match(dependabot, /package-ecosystem: github-actions/);
-  assert.equal(nodeVersion.trim(), "26.12.1");
-  assert.equal(packageMetadata.engines.node, "^26.12.1");
+  assert.match(nodeVersion.trim(), /^26\.\d+\.\d+$/);
+  assert.equal(packageMetadata.engines.node, `^${nodeVersion.trim()}`);
   assert.equal(lockfileMetadata.packages[""].engines.node, packageMetadata.engines.node);
 });

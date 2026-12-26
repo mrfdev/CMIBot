@@ -118,6 +118,9 @@ export function validateVersionCatalog(
   requireNonEmptyString(catalog.paper.label, "Version catalog Paper label");
   requireNonEmptyString(catalog.paper.version, "Version catalog Paper version");
   requirePositiveCount(catalog.paper.build, "Version catalog Paper build");
+  if (config.versions?.paperChannels && !config.versions.paperChannels.includes(catalog.paper.channel)) {
+    throw new Error("The version catalog Paper channel does not match the configured release policy.");
+  }
   if (
     config.versions?.paperVersion &&
     String(catalog.paper.version) !== String(config.versions.paperVersion)

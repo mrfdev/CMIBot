@@ -22,7 +22,7 @@ See [CHANGELOG.md](CHANGELOG.md) for dated summaries of shipped changes.
 - Bounded repeated-search LRU caching with aggregate hit/miss metrics and reload invalidation
 - Clean first-install plugin data generated from a disposable Paper server
 - Local version inventory, scheduled upstream checks, and private opt-in version differences with bounded release notes
-- Paper 26.3 stable/API drift checks plus Java 25 and Java 26 smoke commands
+- Stable Paper 26.3 and API checks, a separate 26.4.1 comparison, and a disposable Oracle JDK 27 smoke test
 - One canonical CMILib cache composed into every supporting plugin context
 - Fail-closed startup validation for configuration, routes, indexes, cache summaries, and version-catalog drift
 - Layered user/channel/global rate limits, input validation, disabled mentions, role-ID access checks, JSONL audit logs, and bounded privacy-aware structured service logs
@@ -89,15 +89,15 @@ CMILib config and English locale files are shared with every plugin context.
 
 ### Search Options
 
-- `mode:exact` is the default case-insensitive phrase search.
+- `mode:exact` prefers a case-insensitive phrase match. If a phrase has no matches, the search also tries entries containing every query term.
 - `mode:whole` matches complete words or phrases, so `tho` does not match `thousand`.
-- `mode:broad` matches all meaningful query terms when they are not adjacent.
+- `mode:broad` includes partial matches on individual terms. Use `mode:whole` for word boundaries.
 - `limit:1-15` controls most result lists and defaults to `DEFAULT_RESULT_LIMIT`.
 - CMI `material` supports up to 25 results and defaults to 25.
 - `file:<name>` restricts config results to a valid indexed file in the active context.
 - Source filenames and repository paths are metadata, not searchable content. Use `file:` when you intentionally want to restrict a config lookup to an indexed file.
 - Found totals and file counts are calculated before the display limit is applied.
-- When more results exist, opaque Previous/Next controls retain up to `PAGINATION_MAX_RESULTS` ranked matches for the configured session lifetime. Every click revalidates the owning user, support role, channel, plugin context, and cache generation.
+- Discord fits each page to the message limit after formatting links and related entries. The requested limit is the maximum page size. Previous and Next retain up to `PAGINATION_MAX_RESULTS` ranked matches. Each click rechecks the owner, role, channel, plugin context and cache generation. A search interrupted by a reload asks you to retry.
 - Safe YAML results include a selector for the complete matched block plus two surrounding lines. The expanded excerpt is sent only to the member who ran the lookup; long excerpts use a generically named private attachment instead of being truncated, and non-empty credential-like values are redacted.
 - Source links point to the full commit deployed when the response was generated. A later deployment uses its new commit, while links in older Discord messages remain stable.
 - `related:true` keeps the normal matches intact and adds up to six deterministic cross-references from the active plugin context. Commands can link to matching permissions, config settings, placeholders, FAQs, tab-complete tokens, and language entries; other search profiles use the same cached relationship index. Config and language results still include their nearby same-file YAML entries first. The index never searches other plugin contexts, reads arbitrary files, calls an external service, or exposes a reference outside the configured safe roots.
@@ -212,7 +212,7 @@ The refresh script performs these steps:
 3. Removes generated plugin, world, log, and Paper config state from the clone only.
 4. Runs Paperclip's documented patch-only mode in the clone so the exact pinned Paper API and runtime libraries are present without starting the template.
 5. Builds `LookupRuntimeExporter` with JDK 25 against the API coordinate in `runtime-exporter/compatibility.json`, verifies Java 25 class bytecode, and places the jar in the disposable clone only.
-6. Starts Paper with a 2 GB ceiling and waits for the server's `Done` state.
+6. Starts the disposable Paper server on Oracle JDK 27 with a 2 GB heap ceiling. Both refresh and smoke runs require the configured exporter to enable and the server to reach its ready state.
 7. Runs the exporter after every plugin is initialized, waits for its explicit completion marker, then sends a clean `stop` and requires a successful shutdown.
 8. Verifies every core config and English locale exists, then synchronizes generated Zrips config, locale, text, JSON, and image files into the plugin directories.
 9. Regenerates supplemental command, permission, and placeholder indexes from runtime metadata, with each jar's `plugin.yml` as a fallback for root commands and declared permissions.
@@ -221,7 +221,7 @@ The refresh script performs these steps:
 
 Before synchronization, the workflow also backs up every managed repository plugin tree and `data/versions.json`. If startup, synchronization, index generation, or version generation fails, both the previous working server and repository lookup data are restored automatically; the failed clone is retained under `servers/Paper-26.3.failed-*` for diagnosis.
 
-Runtime databases, logs, backups, `.DS_Store`, and `security.key` are never synchronized. Curated files under each plugin's `data/` directory are preserved, including FAQ, detailed command, permission, placeholder, material, and tab-complete indexes. Only `generated-commands.log`, `generated-permissions.log`, and `generated-placeholders.log` are rebuilt automatically.
+The refresh skips runtime databases, transaction logs, backups and private keys. It stops before copying populated save or player-cache templates. Curated files under each plugin’s `data/` directory are preserved. Only `generated-commands.log`, `generated-permissions.log` and `generated-placeholders.log` are rebuilt automatically.
 
 Curated entries always win when a generated key describes the same command, permission, or placeholder. Generated entries fill missing coverage, while variable spellings such as `$1` and `[playerName]` are normalized for deduplication. This keeps hand-written descriptions and examples intact without losing newly added upstream entries.
 
@@ -287,17 +287,17 @@ Discord autocomplete uses a separate, generation-aware metadata index. It propos
 
 ## Version Checks
 
-`/lookup latest` privately shows the clean snapshot version for the active plugin, CMILib, and Paper. `/lookup latest public:true` posts a compact public response containing the latest known releases for the active plugin and CMILib, plus the stable Paper 26.3 result. Public output never includes private snapshot details, internal generation timestamps, or unrelated tracked resources.
+`/lookup latest` privately compares the clean snapshot with upstream releases for this plugin, CMILib and Paper. `/lookup latest public:true` shares a compact version list without local snapshot details, timestamps or unrelated plugins. Both replies recommend **stable Paper 26.3 for Zrips** and show **26.4.1** separately when available.
 
 When the available listings still trail a verified numeric release in the clean catalog, public replies show the newer catalog version with a `verified release; upstream listing is behind` label. Private replies also show the upstream version. Development and prerelease artifacts do not override a published version this way. Public replies require an available upstream result for both plugins with version checks enabled.
 
-In the public Paper line, the word **Paper** links directly to that exact build's server JAR using the `server:default` download URL supplied by Fill. Only HTTPS object URLs on the official `fill-data.papermc.io` host with the matching Paper version/build filename are accepted. The link is stored alongside its release metadata, so last-known results keep their matching download across restarts. Missing or invalid download metadata leaves the label unlinked; it never substitutes a different build or a moving latest-download URL.
+Each **Paper** label links to that upstream build’s official JAR when PaperMC Fill supplies a valid `server:default` URL. The bot accepts only an HTTPS object URL on `fill-data.papermc.io` with that exact version and build in the filename. If the link is missing or unsafe, the public label stays unlinked. The private snapshot line can fall back to the Paper project page.
 
-Paper snapshot comparisons, update alerts, and release-note comparisons use the upstream result for `PAPER_VERSION=26.3` with `PAPER_VERSION_CHANNELS=STABLE`. Each refresh requests that version's builds from the official Fill API and selects the highest valid stable build.
+The bot makes two direct [PaperMC Fill](https://docs.papermc.io/misc/downloads-service/) build-list requests per successful scan. It selects the highest stable build for `PAPER_VERSION=26.3` and `PAPER_VERSION_CHANNELS=STABLE`. Only this line drives clean snapshot upgrades, update alerts and release-note comparisons.
 
-When PaperMC publishes a build in the 26.4 series, private, public, and all-resources replies add a separate **Paper 26.4** line with the exact version, build number, and official channel. The link opens that build's official JAR when Fill supplies a matching URL. The line is informational and the clean snapshot, version comparisons, and update alerts continue to track stable 26.3. If the 26.4 check fails after a build has been found, the line marks the previous result as last known.
+The second request checks exactly `26.4.1`. Its latest build appears with the channel reported by PaperMC, including alpha, beta, experimental or stable. It stays informational even after a stable release. The bot skips version discovery and never substitutes another patch or release candidate.
 
-Last-known Paper metadata and its exact download link survive restarts only when the version and channel still match the configured tracking policy. A matching record from the former separate stable cache is migrated; old 26.2 and beta records are discarded. Failed checks retain a clearly marked matching result, or show upstream unavailable when there is no suitable history.
+After an outage, matching last-known versions keep their exact links across restarts and are marked as stale. With no suitable history, the bot reports an unavailable stable check or omits the optional comparison. A failed comparison alone does not trigger a tracked update alert. A private changes report identifies incomplete comparisons when a tracked source is stale or unavailable.
 
 `/lookup latest scope:all` privately lists every jar in the clean reference server, support dependencies such as LuckPerms and PlaceholderAPI, and the tracked CMI companion resources. Public output is intentionally limited to the current channel context, so `scope:all public:true` is rejected privately.
 
@@ -336,11 +336,11 @@ Version controls:
 - `PAPER_VERSION=26.3`
 - `PAPER_VERSION_CHANNELS=STABLE`
 
-The scheduled timer is in memory and starts with the bot. Restarting the bot resets the timer; no separate cron job is required.
+The running bot schedules upstream checks in memory. Restarting resets that timer. The upstream check updates release metadata. A separate [operator refresh](docs/daily-plugin-refresh.md) rebuilds plugin indexes and the clean snapshot. Set the version interval to 1–596 hours to stay within the Node timer limit.
 
 ### Paper Compatibility
 
-`runtime-exporter/compatibility.json` is the source of truth for the internal Paper tooling. It currently pins Paper `26.3` build `278` on `STABLE`, API `26.3.build.278-stable`, exporter `1.0.1`, Java bytecode target `25`, and test JVM `27`. Before deploying a refreshed minor-version snapshot, update any explicit bot environment overrides to `PAPER_VERSION=26.3` and `PAPER_VERSION_CHANNELS=STABLE`; startup rejects a snapshot/runtime version mismatch.
+`runtime-exporter/compatibility.json` pins the internal tools to Paper `26.3` build `278` on `STABLE`, API `26.3.build.278-stable`, exporter `1.0.1`, Java bytecode target `25` and test JVM `27`. The bot accepts only `PAPER_VERSION=26.3` and `PAPER_VERSION_CHANNELS=STABLE`. Startup rejects a missing channel or a mismatch. Moving support to another release line requires a deliberate change to [the Paper policy](src/paperPolicy.js), compatibility metadata, configuration defaults, tests and documentation.
 
 Verify the tracked metadata, PaperScript source/config, installed jar checksum, exact API jar, JDKs, and the live latest build on the pinned channel:
 
@@ -382,7 +382,7 @@ The startup, reload, and debug global totals describe entries actually retained 
 
 Reload is transactional. The next search cache and version snapshot are prepared separately from live state while lookups continue using the previous snapshots. Both are committed together only after every profile and the version catalog finish successfully; otherwise the prepared data is discarded and the complete previous state remains active.
 
-Startup is also fail closed. Duplicate channel routes, path traversal in configured globs or state paths, unsupported loaders or version sources, missing required index data, malformed or duplicate index entries, incomplete cache summaries, and mismatched version-catalog contexts stop the process before Discord login. Known optional data sources must be marked explicitly rather than becoming silently empty.
+Startup checks for duplicate channel routes, unsafe paths, unsupported loaders or version sources, malformed or duplicate entries, incomplete cache summaries and mismatched version-catalog contexts before Discord login. Each required generated index must contain a usable entry before duplicate removal, even when curated entries already cover every result. The shared CMILib placeholder profile explicitly allows an empty result.
 
 Use reload after adding, replacing, renaming, or removing indexed files:
 
@@ -476,7 +476,7 @@ npm run remote:ai-status
 - Derived-index reads reject symlinks, wrong-owner files, malformed or oversized payloads, stale fingerprints, and invalid hydrated entries. Writes use owner-only temporary files plus atomic replacement, and force rebuilding can target only the bot's opaque derived artifact names.
 - Rate-limit state is memory-bounded and expired buckets are pruned automatically.
 - Repeated rate-limit audit events are coalesced to prevent JSONL log flooding.
-- Usage is written as JSON lines to `logs/cmibot-usage.jsonl`. Before the active log would exceed `AUDIT_LOG_MAX_SIZE_MB`, it rotates to numbered archives and retains at most `AUDIT_LOG_MAX_FILES` archives.
+- Ordinary command audit records in `logs/cmibot-usage.jsonl` can include user identifiers, channel and guild IDs, and search terms. Restrict access and review retention. For `ask`, `ai-status` and private AI summaries the bot logs only command and request metadata, outcome and bounded counters or status fields. The new policy applies to future writes. Logs rotate at `AUDIT_LOG_MAX_SIZE_MB` and keep at most `AUDIT_LOG_MAX_FILES` archives.
 - Service output is one JSON object per line. Discord commands receive random request IDs, completion records include elapsed milliseconds, and service error serialization omits stacks, sensitive fields, absolute paths, common credential forms, and Discord snowflakes.
 - Info and error service streams rotate independently before `SERVICE_LOG_MAX_SIZE_MB`, retain at most `SERVICE_LOG_MAX_FILES` archives each, and prune only their own archives when the `SERVICE_LOG_MIN_FREE_MB` reserve is threatened. If the reserve remains low, new service records are dropped instead of consuming it.
 - Metrics use fixed low-cardinality buckets and counters. They never retain query terms, user/channel IDs, file paths, host data, or dynamic labels.
@@ -520,26 +520,28 @@ Generated references are committed under `docs/generated/`. `npm run check:bot` 
 
 Requirements:
 
-- Node.js 26.12.1 or newer on the 26.x line; `.node-version` records the selected development and CI version
-- Java 25 for Paper and Java 25 exporter bytecode
-- Java 26 for the optional forward-runtime smoke test
+- Node.js 26.15.1 or later on the 26.x LTS line. Development and CI use the exact version in `.node-version`.
+- For snapshot maintenance, install Oracle JDK 25 to compile the exporter with `--release 25`.
+- Use installed Oracle JDK 27 to run the disposable reference server and smoke test.
 - `unzip` for reading plugin metadata from jars
 
 Install and start:
 
 ```bash
-npm ci
-install -m 600 .env.example .env
+npm ci --ignore-scripts
+# Only for a new checkout. Keep an existing private .env.
+test -e .env || install -m 600 .env.example .env
+# Configure Discord access in .env before starting a development instance.
 npm start
 ```
 
-`npm ci` installs the exact dependency versions recorded in `package-lock.json`, which is the recommended path for the live bot and fresh clones. Use `npm install` only when intentionally updating dependencies locally.
+`npm ci --ignore-scripts` installs the lockfile without package lifecycle hooks. Use `npm install` only for intentional dependency changes. Discord.js is the sole direct production dependency. Node’s [built-in environment parser](https://nodejs.org/api/util.html#utilparseenvcontent) reads `NAME=value` entries after the file safety checks. Quote values containing `#` or spaces. Existing process variables take precedence.
 
 ### Toolchain responsibilities
 
-The Discord bot runs JavaScript directly with Node.js; there is no separate compilation step. Development, CI, and production target Node.js 26. Use the version in `.node-version` and its compatible npm version. When adopting a newer Node 26 release, update that pin, update the `engines.node` security floor in both package files when needed, and run `npm run check:bot` before deploying it. Node.js 26.12.1 includes the [October 2026 security fixes](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases).
+Node runs the JavaScript directly. For a runtime update, verify the [latest Node.js LTS](https://nodejs.org/en/download), update `.node-version` and the matching `engines.node` floor in both package files, run the checks, and verify the installed runtime on the deployment host. Changing the pin does not install Node on the host.
 
-Only the clean-reference-data workflow needs Java. `npm run build:exporter` invokes JDK 25's `javac` and `jar` directly, with the exact Paper API and Java 25 bytecode target defined in `runtime-exporter/compatibility.json`. Java 26 is an additional smoke-test runtime. A newer system-default Java does not change the compiler target. Gradle, Maven, and Python are not project build or runtime dependencies, and the lightweight bot host does not need the Paper/JDK toolchain.
+Only clean-reference maintenance needs Java. The exporter build uses the installed JDK tools and exact API from `runtime-exporter/compatibility.json`. The lightweight bot host needs neither Paper nor a JDK. See [Paper compatibility](#paper-compatibility) for the build and smoke checks.
 
 After Homebrew upgrades, use the managed restart or deployment workflow to verify startup. Generated Node service definitions use a verified stable Homebrew formula link so removing an old Cellar version does not break the next launch; explicit executable overrides are preserved. The local AI installer also preserves its validated executable link. An existing Node service definition is refreshed by `restart` or `deploy`.
 
@@ -612,7 +614,7 @@ Deploy the currently committed, clean Git revision with:
 ./scripts/deploy
 ```
 
-Deployment data is generated under ignored `.deploy/`. The deployer acquires an exclusive lock, exports only the committed Git revision to a new release, links the host-specific `.env` and persistent `logs/` directory instead of copying them, runs `npm ci` and `npm run check:bot`, and only then atomically switches `.deploy/current`. After launchd restarts the bot, deployment succeeds only when the job is running and a fresh structured `discord.connected` health record appears in the service log. Legacy connection lines remain accepted so rollback can verify an older release. A failed health check automatically restores, restarts, and verifies the preceding release.
+Deployment data is generated under ignored `.deploy/`. The deployer acquires an exclusive lock, exports only the committed Git revision to a new release, links the host-specific `.env` and persistent `logs/` directory instead of copying them, runs `npm ci --ignore-scripts` and `npm run check:bot`, and only then atomically switches `.deploy/current`. After launchd restarts the bot, deployment succeeds only when the job is running and a fresh structured `discord.connected` health record appears in the service log. Legacy connection lines remain accepted so rollback can verify an older release. A failed health check automatically restores, restarts, and verifies the preceding release.
 
 The last two verified releases can be swapped explicitly with:
 
@@ -624,7 +626,7 @@ The LaunchAgent points at `.deploy/current`. Each release is assembled with its 
 
 ## Continuous Integration
 
-GitHub Actions runs on pushes to `main`, pull requests, and manual dispatches. A single macOS test job runs `npm ci` followed by `npm run check:bot`, including generated-document drift, privacy checks, and validation of the launchd service definition. A separate Ubuntu job installs the locked dependency tree without lifecycle scripts and runs the production dependency audit. Both jobs use the same Node.js 26 version from `.node-version`.
+GitHub Actions runs on pushes to `main`, pull requests and manual dispatches. The macOS job checks indexed files with `npm run check:public` before installing dependencies and running `npm run check:bot`. The Ubuntu job runs the production dependency audit. Both use `.node-version` and `npm ci --ignore-scripts`.
 
 The workflow has read-only repository permissions, receives no repository secrets, disables checkout credential persistence and automatic package-manager caching, and pins official actions to immutable commit SHAs. Dependabot monitors both npm packages and GitHub Actions references.
 
@@ -649,7 +651,7 @@ This fetches remote metadata and reports whether the current tracked branch is c
 npm run update:safe
 ```
 
-The updater requires a clean worktree, an attached branch, and a configured upstream. It refuses local-ahead or diverged histories, and its only source-changing Git operation is `git pull --ff-only`; it never stashes, resets, switches branches, merges, or rebases. If `package.json` or `package-lock.json` changed, it runs `npm ci` against the committed lockfile. It then runs the portable bot syntax and test suite with `npm run check:bot`.
+The updater requires a clean worktree, an attached branch, and a configured upstream. It refuses local-ahead or diverged histories, and its only source-changing Git operation is `git pull --ff-only`; it never stashes, resets, switches branches, merges, or rebases. If `package.json` or `package-lock.json` changed, it runs `npm ci --ignore-scripts` against the committed lockfile. It then runs the portable bot syntax and test suite with `npm run check:bot`.
 
 On a host where the managed LaunchAgent has been installed, follow a successful source update with `./scripts/deploy`; do not run a second manual `npm start` process. A failed fetch, pull, dependency install, release verification, or health check exits nonzero, and deployment keeps or restores the preceding verified release. The full developer check remains `npm run check`, which additionally verifies the locally maintained Paper/JDK environment and is intentionally not required on a lightweight remote bot host.
 
@@ -679,6 +681,10 @@ VERSION_CHECK_ENABLED=false npm run lookup -- bottledexp stats
 ```
 
 ## Git Safety
+
+Before committing, stage only reviewed files and run `git diff --cached --check` and `npm run check:public`. The latter reads the Git index. It checks known private paths, links, populated runtime templates and selected sensitive patterns in plugin data. It cannot certify every file or remove anything from history. CI repeats this check **after** upload, so local review is essential.
+
+Review generated defaults and translations for permission to redistribute them. The bot’s license applies to its own code. Keep private or unapproved data out of public revisions. If public source links are disabled or become inaccessible, Discord can still show the indexed file and line information.
 
 - `.env`, `logs/`, `node_modules/`, databases, keys, macOS metadata, and the entire `servers/` tree are ignored.
 - `.env.example`, generated clean plugin files, curated and jar-generated `data/` files, refresh scripts, and `data/versions.json` are tracked.

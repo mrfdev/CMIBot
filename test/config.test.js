@@ -48,6 +48,8 @@ function makeConfig(ai, aiRoleIds = []) {
     },
     versions: {
       catalogPath: "data/versions.json",
+      paperVersion: "26.3",
+      paperChannels: ["STABLE"],
       statePath: "logs/versions.json",
       checkIntervalMs: 60_000,
       requestTimeoutMs: 1_000,
@@ -79,6 +81,31 @@ function makeConfig(ai, aiRoleIds = []) {
     },
   };
 }
+
+test("Zrips cannot promote a comparison version or beta through an environment override", () => {
+  for (const change of [
+    { paperVersion: "26.4.1" }, { paperChannels: ["BETA"] }, { paperChannels: ["STABLE", "ALPHA"] },
+  ]) {
+    const config = makeConfig({ enabled: false });
+    Object.assign(config.versions, change);
+    assert.throws(() => validateBotConfig(config), /PAPER_VERSION=26\.3.*STABLE/);
+  }
+});
+
+test("upstream and alert timers reject delays that Node would shorten to one millisecond", () => {
+  const config = makeConfig({ enabled: false });
+  config.versions.checkIntervalMs = 596 * 3_600_000;
+  config.attention = { intervalMs: 35_791 * 60_000 };
+  assert.doesNotThrow(() => validateBotConfig(config));
+  config.versions.checkIntervalMs = 720 * 3_600_000;
+  assert.throws(() => validateBotConfig(config), /VERSION_CHECK_INTERVAL_HOURS/);
+  config.versions.checkIntervalMs = 12 * 3_600_000;
+  config.attention.intervalMs = 35_792 * 60_000;
+  assert.throws(() => validateBotConfig(config), /ADMIN_ALERT_INTERVAL_MINUTES/);
+  config.attention.intervalMs = 15 * 60_000;
+  config.versions.requestTimeoutMs = 2 ** 31;
+  assert.throws(() => validateBotConfig(config), /VERSION_CHECK_TIMEOUT_SECONDS/);
+});
 
 test("disabled local AI does not require AI role IDs", () => {
   assert.doesNotThrow(() =>

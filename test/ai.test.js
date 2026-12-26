@@ -19,16 +19,6 @@ import {
 import { extractEntriesFromText } from "../src/yamlIndex.js";
 import { formatAiStatusMessage } from "../src/discord/aiInteraction.js";
 
-function jsonResponse(value, { status = 200 } = {}) {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    async text() {
-      return JSON.stringify(value);
-    },
-  };
-}
-
 function makeEvidence() {
   return [{
     id: "E1",
@@ -63,7 +53,7 @@ test("Ollama requests use structured local evidence without source URLs or opera
       async fetchImpl(url, options) {
         assert.equal(url, "http://127.0.0.1:11434/api/chat");
         sent = JSON.parse(options.body);
-        return jsonResponse({
+        return Response.json({
           model: "qwen3:8b",
           done: true,
           prompt_eval_count: 31,
@@ -103,11 +93,38 @@ test("Ollama readiness checks require the exact configured local model", async (
       fetchImpl: async (url, options) => {
         assert.equal(url, "http://127.0.0.1:11434/api/tags");
         assert.equal(options.redirect, "error");
-        return jsonResponse({ models: [{ name: "qwen3:8b" }] });
+        return Response.json({ models: [{ name: "qwen3:8b" }] });
       },
     },
   );
   assert.deepEqual(await provider.status(), { ready: true, reason: "ready" });
+});
+
+test("embedded FAQ links are stripped from model input while preserving local citations", () => {
+  const [entry] = makeEvidence();
+  entry.yamlPath = "Help at www.example.org/topic";
+  entry.snippet = "# URL: https://example.org/view?private=value\n# Answer: use /jobs";
+  const [sent] = toProviderEvidence([entry]);
+  assert.doesNotMatch(JSON.stringify(sent), /example\.org|private|github\.com|https?:|www\./i);
+  assert.match(sent.snippet, /use \/jobs/);
+  assert.match(entry.sourceUrl, /github\.com/);
+});
+
+test("oversized local model responses are cancelled before the whole stream is buffered", async () => {
+  let cancelled = false;
+  let chunks = 0;
+  const provider = new OllamaProvider(
+    { baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b" },
+    { fetchImpl: async () => new Response(new ReadableStream({
+      pull(controller) {
+        if (++chunks > 5) controller.close();
+        else controller.enqueue(new Uint8Array(512 * 1024));
+      },
+      cancel() { cancelled = true; },
+    })) },
+  );
+  await assert.rejects(provider.generate({ question: "Test", evidence: makeEvidence() }), { code: "response-too-large" });
+  assert.equal(cancelled, true);
 });
 
 test("Ollama rejects invented citations and unsafe generated URLs", async () => {
@@ -119,7 +136,7 @@ test("Ollama rejects invented citations and unsafe generated URLs", async () => 
     const provider = new OllamaProvider(
       { baseUrl: "http://127.0.0.1:11434", model: "qwen3:8b" },
       {
-        fetchImpl: async () => jsonResponse({
+        fetchImpl: async () => Response.json({
           model: "qwen3:8b",
           done: true,
           message: { content: JSON.stringify(content) },

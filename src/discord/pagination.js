@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { NO_MENTIONS } from "./constants.js";
-import { formatResultsMessage, truncateDiscordMessage } from "./results.js";
+import { DISCORD_MESSAGE_LIMIT, formatResultsMessage, truncateDiscordMessage } from "./results.js";
 
 const CUSTOM_ID_PREFIX = "lookup-page:";
 const CONTEXT_CUSTOM_ID_PREFIX = "lookup-context:";
@@ -120,33 +120,62 @@ function buildComponents(session, pageResults, startIndex) {
   ].filter(Boolean);
 }
 
-function renderSession(session) {
-  const startIndex = session.pageIndex * session.pageSize;
-  const endIndex = Math.min(session.results.length, startIndex + session.pageSize);
-  const pageResults = session.results.slice(startIndex, endIndex);
+function formatPage(session, startIndex, endIndex, pageNumber, totalPages) {
   const formatOptions = { ...session.options };
-  if (session.totalPages > 1) {
+  if (totalPages > 1) {
     formatOptions.pagination = {
-      pageNumber: session.pageIndex + 1,
-      totalPages: session.totalPages,
+      pageNumber,
+      totalPages,
       startResult: startIndex + 1,
       endResult: endIndex,
       availableResultCount: session.results.length,
     };
   }
-  const content = formatResultsMessage(
+  return formatResultsMessage(
     session.keyword,
-    pageResults,
+    session.results.slice(startIndex, endIndex),
     session.totalMentions,
     session.fileCount,
-    session.pageIndex === 0 ? session.aiSummary : "",
+    startIndex === 0 ? session.aiSummary : "",
     session.allMatchedFiles,
     formatOptions,
   );
+}
+
+function planPages(session, pageSize) {
+  const count = session.results.length;
+  const pages = [];
+  let start = 0;
+  do {
+    let end = Math.min(start + pageSize, count);
+    // Reserve room for the widest possible page count. Only an individual
+    // oversized result may be trimmed, never a later result on the same page.
+    const fits = (to) => formatPage(
+      session, start, to, pages.length + 1, start === 0 && to === count ? 1 : count,
+    ).length <= DISCORD_MESSAGE_LIMIT;
+    if (end > start + 1 && !fits(end)) {
+      let low = start + 1;
+      let high = end - 1;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (fits(mid)) low = mid;
+        else high = mid - 1;
+      }
+      end = low;
+    }
+    pages.push({ start, end });
+    start = end;
+  } while (start < count);
+  return pages;
+}
+
+function renderSession(session) {
+  const { start, end } = session.pages[session.pageIndex];
+  const content = formatPage(session, start, end, session.pageIndex + 1, session.totalPages);
 
   return {
     content: truncateDiscordMessage(content),
-    components: buildComponents(session, pageResults, startIndex),
+    components: buildComponents(session, session.results.slice(start, end), start),
     allowedMentions: NO_MENTIONS,
   };
 }
@@ -180,9 +209,6 @@ export function createResultPagination(settings = {}, dependencies = {}) {
   function createSession(input) {
     const timestamp = Number(now());
     pruneExpired(timestamp);
-    while (sessions.size >= maxSessions) {
-      sessions.delete(sessions.keys().next().value);
-    }
 
     const results = [...(input.results ?? [])].slice(0, maxResults);
     const pageSize = clampInteger(input.pageSize, 1, 25, 3);
@@ -201,16 +227,18 @@ export function createResultPagination(settings = {}, dependencies = {}) {
       aiSummary: String(input.aiSummary || ""),
       allMatchedFiles: [...(input.allMatchedFiles ?? [])],
       options: { ...(input.options ?? {}) },
-      pageSize,
       pageIndex: 0,
-      totalPages: Math.max(1, Math.ceil(results.length / pageSize)),
       expiresAt: timestamp + ttlMs,
     };
+    session.pages = planPages(session, pageSize);
+    session.totalPages = session.pages.length;
+    const payload = renderSession(session);
+    if (!payload.components.length) return { sessionId: null, payload };
+    while (sessions.size >= maxSessions) {
+      sessions.delete(sessions.keys().next().value);
+    }
     sessions.set(id, session);
-    return {
-      sessionId: id,
-      payload: renderSession(session),
-    };
+    return { sessionId: id, payload };
   }
 
   function resolveSession(sessionId, context) {
@@ -280,12 +308,11 @@ export function createResultPagination(settings = {}, dependencies = {}) {
 
     const { session } = resolved;
     const resultIndex = Number(selectedValue);
-    const startIndex = session.pageIndex * session.pageSize;
-    const endIndex = Math.min(session.results.length, startIndex + session.pageSize);
+    const { start, end } = session.pages[session.pageIndex];
     const result = session.results[resultIndex];
     if (
-      resultIndex < startIndex ||
-      resultIndex >= endIndex ||
+      resultIndex < start ||
+      resultIndex >= end ||
       !hasIndexedYamlContext(result)
     ) {
       return { status: "invalid-selection" };

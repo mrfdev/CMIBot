@@ -83,6 +83,17 @@ test("complete startup data passes fail-closed validation", () => {
   assert.equal(result.profileCount, 2);
 });
 
+test("a missing or preview channel cannot replace a stable-only snapshot", () => {
+  const { config, catalog } = makeFixture();
+  config.versions.paperChannels = ["STABLE"];
+  for (const channel of [undefined, "BETA", "EXPERIMENTAL"]) {
+    catalog.paper.channel = channel;
+    assert.throws(() => validateVersionCatalog(catalog, config), /Paper channel/);
+  }
+  catalog.paper.channel = "STABLE";
+  assert.doesNotThrow(() => validateVersionCatalog(catalog, config));
+});
+
 test("missing cache profiles stop startup", () => {
   const fixture = makeFixture();
   fixture.cacheSummary.pluginSummaries[0].profileSummaries.pop();

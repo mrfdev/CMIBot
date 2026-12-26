@@ -273,20 +273,34 @@ export function createInteractionHandler(config, searchCache, versionService, de
     if (request && payload.outcome) {
       request.outcome = payload.outcome;
     }
+    // Include only aggregate-safe fields for AI commands, even on denial or failure.
+    const details = request?.privateAi || payload.summary
+      ? {
+          subcommand: request?.subcommand,
+          outcome: payload.outcome,
+          questionLength: payload.questionLength,
+          evidenceCount: payload.evidenceCount,
+          aiGenerated: payload.aiGenerated,
+          aiProvider: payload.aiProvider,
+          aiReady: payload.aiReady,
+        }
+      : {
+          guildId: interaction.guildId,
+          channelId: interaction.channelId,
+          userId: interaction.user.id,
+          userTag: interaction.user.tag,
+          ...payload,
+          ...(payload.reason ? { reason: sanitizeLogText(payload.reason) } : {}),
+        };
     return writeAuditLog(
       config.workspaceRoot,
       config.security.auditLogPath,
       {
         timestamp: new Date().toISOString(),
-        guildId: interaction.guildId,
-        channelId: interaction.channelId,
-        userId: interaction.user.id,
-        userTag: interaction.user.tag,
         commandName: interaction.commandName,
         requestId: request?.requestId ?? "untracked",
         elapsedMs: request ? Math.max(0, Math.round(monotonicNow() - request.startedAt)) : 0,
-        ...payload,
-        ...(payload.reason ? { reason: sanitizeLogText(payload.reason) } : {}),
+        ...details,
       },
       {
         maxBytes: config.security.auditLogMaxBytes,
@@ -1271,11 +1285,14 @@ export function createInteractionHandler(config, searchCache, versionService, de
     });
   }
 
-  function getSubcommandSafely(interaction) {
+  function getCommandMetadata(interaction) {
     try {
-      return interaction.options?.getSubcommand?.(false) || "unknown";
+      const subcommand = interaction.options?.getSubcommand?.(false) || "unknown";
+      const privateAi = subcommand === "ask" || subcommand === "ai-status" ||
+        interaction.options?.getBoolean?.("summary") === true;
+      return { subcommand, privateAi };
     } catch {
-      return "unknown";
+      return { subcommand: "unknown", privateAi: true };
     }
   }
 
@@ -1296,7 +1313,7 @@ export function createInteractionHandler(config, searchCache, versionService, de
     const metadata = {
       requestId: createRequestId(),
       startedAt: monotonicNow(),
-      subcommand: getSubcommandSafely(interaction),
+      ...getCommandMetadata(interaction),
       outcome: "completed",
     };
     requestMetadata.set(interaction, metadata);

@@ -108,7 +108,7 @@ test("safe update fast-forwards, installs changed dependencies, and verifies", a
     "git pull --ff-only": "",
     "git diff --name-only 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222":
       "src/index.js\npackage-lock.json",
-    "npm ci": "",
+    "npm ci --ignore-scripts": "",
     "npm run check:bot": "",
   });
 
@@ -121,7 +121,7 @@ test("safe update fast-forwards, installs changed dependencies, and verifies", a
   assert.equal(result.state, "updated");
   assert.deepEqual(
     runner.calls.filter((call) => call.type === "inherit").map((call) => commandKey(call.command, call.args)),
-    ["git fetch --prune", "git pull --ff-only", "npm ci", "npm run check:bot"],
+    ["git fetch --prune", "git pull --ff-only", "npm ci --ignore-scripts", "npm run check:bot"],
   );
 });
 

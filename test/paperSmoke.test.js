@@ -92,3 +92,9 @@ test("Paper smoke rejects a nonzero exit after successful export", { timeout: 5_
   const { options } = await smokeFixture(t, "bad-exit");
   await assert.rejects(runPaperSmoke(options), /exited with code 1/);
 });
+
+test("a diagnostic write failure rejects the awaited run so the refresh can restore its backups", { timeout: 5_000 }, async (t) => {
+  const { options } = await smokeFixture(t, "success");
+  options.logPath = path.join(options.serverDirectory, "missing", "refresh.log");
+  await assert.rejects(runPaperSmoke(options), { code: "ENOENT" });
+});

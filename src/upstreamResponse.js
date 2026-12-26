@@ -7,7 +7,9 @@ function permanentUpstreamError(message) {
 }
 
 export function upstreamResponseSizeError(label = "Upstream metadata") {
-  return permanentUpstreamError(`${label} response exceeded the size limit.`);
+  const error = permanentUpstreamError(`${label} response exceeded the size limit.`);
+  error.code = "response-too-large";
+  return error;
 }
 
 export async function readBoundedResponseText(

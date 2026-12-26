@@ -112,6 +112,23 @@ function makeRejectedInteraction({ rejectFallback = false } = {}) {
   };
 }
 
+test("private AI audit fields apply even if the request fails before routing", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-ai-audit-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  const handler = createTestInteractionHandler(makeConfig(workspaceRoot), {}, {});
+  for (const command of ["ai-status", "ask", "config"]) {
+    const { interaction } = makeRejectedInteraction();
+    interaction.options = {
+      getSubcommand: () => command,
+      getBoolean: (key) => key === "summary" && command === "config",
+    };
+    await handler(interaction);
+  }
+  const auditText = await fs.readFile(path.join(workspaceRoot, "logs/test-interactions.jsonl"), "utf8");
+  assert.doesNotMatch(auditText, /user-1|tester|channel-1|wrong-guild|Discord rejected/);
+  assert.deepEqual(auditText.trim().split("\n").map((line) => JSON.parse(line).subcommand), ["ai-status", "ask", "config"]);
+});
+
 test("an unexpected reply failure is audited and contained", async (t) => {
   t.mock.method(console, "error", () => {});
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-interaction-"));
@@ -1628,6 +1645,7 @@ test("grounded answers are private, role-gated, cited, and never audit the quest
   const responses = [];
   const deferrals = [];
   let providerCalls = 0;
+  let generation = 1;
 
   try {
     const config = makeConfig(workspaceRoot);
@@ -1653,12 +1671,13 @@ test("grounded answers are private, role-gated, cited, and never audit the quest
     );
     const handler = createTestInteractionHandler(config, {
       getEntries: () => entries,
-      getGeneration: () => 1,
+      getGeneration: () => generation,
     }, {}, {
       runtimeInfo: { fullRevision: "a".repeat(40) },
       aiProvider: {
         async generate({ question, evidence }) {
           providerCalls += 1;
+          if (providerCalls === 2) generation += 1;
           assert.equal(question, "How do I enable the economy?");
           assert.doesNotMatch(JSON.stringify(evidence), /sourceUrl|github\.com|must-never-leak/);
           return {
@@ -1721,10 +1740,15 @@ test("grounded answers are private, role-gated, cited, and never audit the quest
     assert.doesNotMatch(responses[0].content, /external AI service/i);
     assert.doesNotMatch(responses[0].content, /must-never-leak/);
     const auditText = await fs.readFile(path.join(workspaceRoot, "logs/test-interactions.jsonl"), "utf8");
-    assert.doesNotMatch(auditText, /How do I enable|must-never-leak|CMIPlugin/);
+    assert.doesNotMatch(auditText, /How do I enable|must-never-leak|CMIPlugin|user-1|tester|channel-1|expected-guild|detectedContext/);
     const auditEntry = JSON.parse(auditText.trim());
     assert.equal(auditEntry.questionLength, 28);
     assert.equal(auditEntry.aiProvider, "ollama");
+
+    await handler({ ...interaction, deferred: false });
+    assert.equal(providerCalls, 2);
+    assert.match(responses[1].content, /data changed/);
+    assert.doesNotMatch(responses[1].content, /Enable the indexed economy setting|source line/);
   } finally {
     await fs.rm(workspaceRoot, { recursive: true, force: true });
   }
@@ -1774,7 +1798,7 @@ test("unsafe grounded questions are rejected before local generation", async () 
     assert.equal(providerCalls, 0);
     assert.match(responses[0].content, /may contain a secret/i);
     const auditText = await fs.readFile(path.join(workspaceRoot, "logs/test-interactions.jsonl"), "utf8");
-    assert.doesNotMatch(auditText, /must-not-be-sent/);
+    assert.doesNotMatch(auditText, /must-not-be-sent|user-1|tester|channel-1|expected-guild|detectedContext/);
   } finally {
     await fs.rm(workspaceRoot, { recursive: true, force: true });
   }

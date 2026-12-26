@@ -1,9 +1,10 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildRuntimeExporter } from "./build-runtime-exporter.mjs";
+import { assertEmptyTemplate, isPrivatePath, isStateTemplate } from "./check-public-data.mjs";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
 import { writeGeneratedJarIndexes } from "./plugin-jar-indexes.mjs";
 import {
@@ -20,6 +21,7 @@ import {
   resolveJavaTool,
   runtimeServerPaths,
 } from "./runtime-compatibility.mjs";
+import { runPaperSmoke } from "./smoke-paper-runtime.mjs";
 import { writeVersionCatalog } from "./version-catalog.mjs";
 import { verifyServer } from "./verify-paper-compatibility.mjs";
 
@@ -29,11 +31,7 @@ const workspaceRoot = path.resolve(scriptDirectory, "..");
 const compatibility = await readRuntimeCompatibility(workspaceRoot);
 const { serversRoot, templateDirectory, serverDirectory } = runtimeServerPaths(workspaceRoot, compatibility);
 const allowedExtensions = new Set([".json", ".png", ".txt", ".yaml", ".yml"]);
-const excludedDirectoryNames = new Set(["backup", "backups", "databasebackups", "filebackups", "logs"]);
-const excludedFileNames = new Set([".ds_store", "security.key"]);
-const startupTimeoutMs = 180_000;
 const exporterTimeoutMs = 60_000;
-const gracefulStopTimeoutMs = 30_000;
 
 function assertSafeServerPath(candidate, { allowTemplate = false } = {}) {
   const relative = path.relative(serversRoot, candidate);
@@ -136,148 +134,8 @@ async function patchPaperLibraries(javaBinary, paperJar) {
   }
 }
 
-function runCleanServer(javaBinary, paperJar) {
-  return new Promise((resolve, reject) => {
-    const outputLines = [];
-    let outputTail = "";
-    let ready = false;
-    let exportRequested = false;
-    let exportCompleted = false;
-    let exportTimedOut = false;
-    let stopRequested = false;
-    let timedOut = false;
-    let processError = null;
-    let forcedKillTimer = null;
-    let exporterTimer = null;
-    const child = spawn(
-      javaBinary,
-      [
-        "-Xms512M",
-        "-Xmx2G",
-        "--add-modules=jdk.incubator.vector",
-        "-Dfile.encoding=UTF-8",
-        "-Dcom.mojang.eula.agree=true",
-        "-Dterminal.ansi=false",
-        "-jar",
-        paperJar,
-        "--nogui",
-      ],
-      {
-        cwd: serverDirectory,
-        env: javaProcessEnvironment(),
-        stdio: ["pipe", "pipe", "pipe"],
-      },
-    );
-
-    const requestStop = () => {
-      if (stopRequested || child.killed) {
-        return;
-      }
-      stopRequested = true;
-      if (child.stdin.writable && !child.stdin.destroyed) {
-        child.stdin.write("plugins\n");
-        setTimeout(() => {
-          if (child.stdin.writable && !child.stdin.destroyed) {
-            child.stdin.write("stop\n");
-          }
-        }, 1_500).unref();
-      }
-    };
-
-    const requestExport = () => {
-      if (exportRequested || stopRequested || child.killed) {
-        return;
-      }
-      exportRequested = true;
-      if (!child.stdin.writable || child.stdin.destroyed) {
-        requestStop();
-        return;
-      }
-
-      console.log("[refresh] Paper is ready; exporting runtime command, permission, and placeholder metadata...");
-      child.stdin.write("lookupexport\n");
-      exporterTimer = setTimeout(() => {
-        exportTimedOut = true;
-        requestStop();
-      }, exporterTimeoutMs);
-      exporterTimer.unref();
-    };
-
-    const startupTimer = setTimeout(() => {
-      timedOut = true;
-      requestStop();
-      forcedKillTimer = setTimeout(() => child.kill("SIGTERM"), gracefulStopTimeoutMs);
-      forcedKillTimer.unref();
-    }, startupTimeoutMs);
-
-    const handleOutput = (chunk) => {
-      const text = chunk.toString();
-      process.stdout.write(text);
-      outputLines.push(text);
-      outputTail = `${outputTail}${text}`.slice(-4_096);
-      if (!ready && /Done \([\d.]+s\)!/i.test(outputTail)) {
-        ready = true;
-        setTimeout(requestExport, 2_000).unref();
-      }
-      if (exportRequested && !exportCompleted && /LOOKUP_EXPORT_COMPLETE\s+entries=\d+/i.test(outputTail)) {
-        exportCompleted = true;
-        if (exporterTimer) {
-          clearTimeout(exporterTimer);
-          exporterTimer = null;
-        }
-        setTimeout(requestStop, 1_000).unref();
-      }
-    };
-
-    child.stdout.on("data", handleOutput);
-    child.stderr.on("data", handleOutput);
-    child.on("error", (error) => {
-      processError = error;
-    });
-    child.on("close", async (code) => {
-      clearTimeout(startupTimer);
-      if (forcedKillTimer) {
-        clearTimeout(forcedKillTimer);
-      }
-      if (exporterTimer) {
-        clearTimeout(exporterTimer);
-      }
-      await fs.writeFile(path.join(serversRoot, "refresh-last.log"), outputLines.join(""), "utf8");
-      if (processError) {
-        reject(processError);
-        return;
-      }
-      if (timedOut && !ready) {
-        reject(new Error(`Paper did not reach its ready state within ${startupTimeoutMs / 1000} seconds.`));
-        return;
-      }
-      if (exportTimedOut) {
-        reject(new Error(`Runtime metadata export did not complete within ${exporterTimeoutMs / 1000} seconds.`));
-        return;
-      }
-      if (!exportCompleted) {
-        reject(new Error("Paper stopped before runtime metadata export completed."));
-        return;
-      }
-      if (!ready || code !== 0) {
-        reject(new Error(`Paper exited with code ${code ?? "unknown"} before a successful clean startup.`));
-        return;
-      }
-      resolve();
-    });
-  });
-}
-
 function shouldCopyGeneratedFile(relativePath) {
-  const segments = relativePath.split(path.sep);
-  if (segments.some((segment) => excludedDirectoryNames.has(segment.toLowerCase()))) {
-    return false;
-  }
-  const baseName = path.basename(relativePath).toLowerCase();
-  if (excludedFileNames.has(baseName)) {
-    return false;
-  }
-  return allowedExtensions.has(path.extname(baseName));
+  return !isPrivatePath(relativePath) && allowedExtensions.has(path.extname(relativePath).toLowerCase());
 }
 
 async function collectGeneratedFiles(root, current = root) {
@@ -286,7 +144,7 @@ async function collectGeneratedFiles(root, current = root) {
     const absolutePath = path.join(current, entry.name);
     const relativePath = path.relative(root, absolutePath);
     if (entry.isDirectory()) {
-      if (!excludedDirectoryNames.has(entry.name.toLowerCase())) {
+      if (!isPrivatePath(`${relativePath}/`)) {
         files.push(...(await collectGeneratedFiles(root, absolutePath)));
       }
       continue;
@@ -320,6 +178,11 @@ async function syncGeneratedPlugin(definition) {
   }
 
   const files = await collectGeneratedFiles(sourceDirectory);
+  for (const relativePath of files) {
+    if (isStateTemplate(path.join(definition.targetDirectory, relativePath))) {
+      assertEmptyTemplate(await fs.readFile(path.join(sourceDirectory, relativePath), "utf8"));
+    }
+  }
   await clearGeneratedTarget(targetDirectory);
   for (const relativePath of files) {
     const sourcePath = path.join(sourceDirectory, relativePath);
@@ -484,7 +347,10 @@ async function main() {
       `[refresh] Starting Paper ${compatibility.paperVersion} build ${compatibility.paperBuild} ` +
         `${compatibility.paperChannel} with ${javaBinary} (${javaVersion.version}, ${javaVersion.vendor})...`,
     );
-    await runCleanServer(javaBinary, compatibility.paperJar);
+    await runPaperSmoke({
+      serverDirectory, javaBinary, compatibility, exporterTimeoutMs,
+      logPath: path.join(serversRoot, "refresh-last.log"),
+    });
     await validateGeneratedData();
     console.log("[refresh] Backing up managed repository data before synchronization...");
     repositoryBackupEntries = await backupRepositoryData(repositoryBackupDirectory);

@@ -413,7 +413,7 @@
     },
     "VERSION_CHECK_INTERVAL_HOURS": {
       "type": "string",
-      "description": "Hours between scheduled upstream checks.",
+      "description": "Hours between scheduled upstream checks (1 to 596).",
       "x-value-type": "integer",
       "x-sensitivity": "public",
       "pattern": "^[0-9]+$",
@@ -421,7 +421,7 @@
     },
     "VERSION_CHECK_TIMEOUT_SECONDS": {
       "type": "string",
-      "description": "Timeout for each upstream request.",
+      "description": "Timeout for each upstream request in seconds (1 to 2147483).",
       "x-value-type": "integer",
       "x-sensitivity": "public",
       "pattern": "^[0-9]+$",
@@ -469,14 +469,14 @@
     },
     "PAPER_VERSION": {
       "type": "string",
-      "description": "Paper version line checked upstream.",
+      "description": "Required Paper line for the Zrips clean snapshot.",
       "x-value-type": "string",
       "x-sensitivity": "public",
       "default": "26.3"
     },
     "PAPER_VERSION_CHANNELS": {
       "type": "string",
-      "description": "Comma-separated accepted Paper release channels.",
+      "description": "Only STABLE is accepted for the Zrips clean snapshot.",
       "x-value-type": "csv",
       "x-sensitivity": "public",
       "default": "STABLE"
@@ -603,7 +603,7 @@
     },
     "ADMIN_ALERT_INTERVAL_MINUTES": {
       "type": "string",
-      "description": "Minutes between aggregate data-health checks.",
+      "description": "Minutes between aggregate data-health checks (1 to 35791).",
       "x-value-type": "integer",
       "x-sensitivity": "public",
       "pattern": "^[0-9]+$",

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isRecommendedPaper, ZRIPS_PAPER_VERSION } from "./paperPolicy.js";
 import { loadSearchSynonyms, parseSearchSynonymDocument } from "./searchSynonyms.js";
 import { parseServiceLogOptions } from "./serviceLog.js";
 import { normalizePublicGitHubRepositoryUrl } from "./sourceLinks.js";
@@ -32,8 +33,11 @@ function parseCsv(value) {
     .filter(Boolean);
 }
 
-function parseCsvWithRequired(value, fallback, required = []) {
-  return [...new Set([...parseCsv(value ?? fallback), ...required])];
+function withRequiredSources(value, fallback, requiredFiles) {
+  return {
+    include: [...new Set([...parseCsv(value ?? fallback), ...requiredFiles])],
+    requiredFiles,
+  };
 }
 
 function parseInteger(value, fallback) {
@@ -358,7 +362,7 @@ function buildGeneratedJarProfiles({ envPrefix, targetDirectory, referenceUrl })
       referenceLabel: "commands",
       referenceUrl,
       parserType: "delimited",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env[`${envPrefix}_COMMAND_INCLUDE_GLOBS`],
         "",
         [`${targetDirectory}/data/generated-commands.log`],
@@ -372,7 +376,7 @@ function buildGeneratedJarProfiles({ envPrefix, targetDirectory, referenceUrl })
       referenceLabel: "permissions",
       referenceUrl,
       parserType: "permissionList",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env[`${envPrefix}_PERMISSION_INCLUDE_GLOBS`],
         "",
         [`${targetDirectory}/data/generated-permissions.log`],
@@ -418,7 +422,7 @@ function buildCmiProfiles() {
       parserType: "commentBlocks",
       codeLanguage: "yml",
       sharedProfileName: "placeholder",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.PLACEHOLDER_INCLUDE_GLOBS,
         "CMIPlugin/data/placeholders.log",
         ["CMIPlugin/data/generated-placeholders.log"],
@@ -442,7 +446,7 @@ function buildCmiProfiles() {
       referenceLabel: "commands",
       referenceUrl: "https://www.zrips.net/cmi/commands/",
       parserType: "delimited",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.COMMAND_INCLUDE_GLOBS,
         "CMIPlugin/data/commands.log",
         ["CMIPlugin/data/generated-commands.log"],
@@ -456,7 +460,7 @@ function buildCmiProfiles() {
       referenceLabel: "permissions",
       referenceUrl: "https://www.zrips.net/cmi/permissions/",
       parserType: "permissionMixed",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.PERMISSION_INCLUDE_GLOBS,
         "CMIPlugin/data/permissions.log,CMIPlugin/data/cmdperms.log",
         ["CMIPlugin/data/generated-permissions.log"],
@@ -520,7 +524,7 @@ function buildJobsProfiles() {
       parserType: "commentBlocks",
       codeLanguage: "yml",
       sharedProfileName: "placeholder",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.JOBS_PLACEHOLDER_INCLUDE_GLOBS,
         "JobsPlugin/data/placeholders.log",
         ["JobsPlugin/data/generated-placeholders.log"],
@@ -534,7 +538,7 @@ function buildJobsProfiles() {
       referenceLabel: "commands",
       referenceUrl: "https://www.zrips.net/jobs/jobs-commands/",
       parserType: "delimited",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.JOBS_COMMAND_INCLUDE_GLOBS,
         "JobsPlugin/data/commands.log",
         ["JobsPlugin/data/generated-commands.log"],
@@ -548,7 +552,7 @@ function buildJobsProfiles() {
       referenceLabel: "permissions",
       referenceUrl: "https://www.zrips.net/jobs/permissions/",
       parserType: "permissionMixed",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.JOBS_PERMISSION_INCLUDE_GLOBS,
         "JobsPlugin/data/permissions.log",
         ["JobsPlugin/data/generated-permissions.log"],
@@ -585,7 +589,7 @@ function buildSvisProfiles() {
       referenceLabel: "commands",
       referenceUrl: "https://www.zrips.net/svis/",
       parserType: "delimited",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.SVIS_COMMAND_INCLUDE_GLOBS,
         "SVISPlugin/data/commands.log",
         ["SVISPlugin/data/generated-commands.log"],
@@ -599,7 +603,7 @@ function buildSvisProfiles() {
       referenceLabel: "permissions",
       referenceUrl: "https://www.zrips.net/svis/",
       parserType: "permissionList",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.SVIS_PERMISSION_INCLUDE_GLOBS,
         "SVISPlugin/data/permissions.log",
         ["SVISPlugin/data/generated-permissions.log"],
@@ -652,7 +656,7 @@ function buildTrymeProfiles() {
       parserType: "commentBlocks",
       codeLanguage: "yml",
       sharedProfileName: "placeholder",
-      include: parseCsvWithRequired(process.env.TRYME_PLACEHOLDER_INCLUDE_GLOBS, "", [
+      ...withRequiredSources(process.env.TRYME_PLACEHOLDER_INCLUDE_GLOBS, "", [
         "TryMePlugin/data/generated-placeholders.log",
       ]),
       exclude: parseCsv(process.env.TRYME_PLACEHOLDER_EXCLUDE_GLOBS),
@@ -703,7 +707,7 @@ function buildTrademeProfiles() {
       parserType: "commentBlocks",
       codeLanguage: "yml",
       sharedProfileName: "placeholder",
-      include: parseCsvWithRequired(process.env.TRADEME_PLACEHOLDER_INCLUDE_GLOBS, "", [
+      ...withRequiredSources(process.env.TRADEME_PLACEHOLDER_INCLUDE_GLOBS, "", [
         "TradeMePlugin/data/generated-placeholders.log",
       ]),
       exclude: parseCsv(process.env.TRADEME_PLACEHOLDER_EXCLUDE_GLOBS),
@@ -744,7 +748,7 @@ function buildResidenceProfiles() {
       parserType: "delimited",
       codeLanguage: "yml",
       sharedProfileName: "placeholder",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.RESIDENCE_PLACEHOLDER_INCLUDE_GLOBS,
         "ResidencePlugin/data/placeholders.log",
         ["ResidencePlugin/data/generated-placeholders.log"],
@@ -759,7 +763,7 @@ function buildResidenceProfiles() {
       referenceUrl: "https://www.zrips.net/residence/commands/",
       parserType: "commentBlocks",
       codeLanguage: "yml",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.RESIDENCE_COMMAND_INCLUDE_GLOBS,
         "ResidencePlugin/data/commands.log",
         ["ResidencePlugin/data/generated-commands.log"],
@@ -773,7 +777,7 @@ function buildResidenceProfiles() {
       referenceLabel: "permissions",
       referenceUrl: "https://www.zrips.net/residence/permissions/",
       parserType: "permissionList",
-      include: parseCsvWithRequired(
+      ...withRequiredSources(
         process.env.RESIDENCE_PERMISSION_INCLUDE_GLOBS,
         "ResidencePlugin/data/permissions.log",
         ["ResidencePlugin/data/generated-permissions.log"],
@@ -938,7 +942,7 @@ export function loadConfig() {
           1,
           Math.min(86_400, parseInteger(process.env.VERSION_CHECK_CIRCUIT_COOLDOWN_SECONDS, 300)),
         ) * 1000,
-      paperVersion: process.env.PAPER_VERSION?.trim() || "26.3",
+      paperVersion: process.env.PAPER_VERSION?.trim() || ZRIPS_PAPER_VERSION,
       paperChannels: parseCsv(process.env.PAPER_VERSION_CHANNELS ?? "STABLE").map((item) => item.toUpperCase()),
     },
     attention: {
@@ -1144,6 +1148,13 @@ export function loadConfig() {
   };
 }
 
+function validateTimerDelay(milliseconds, setting) {
+  // Node converts delays above the signed 32-bit limit to one millisecond.
+  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0 || milliseconds > 2_147_483_647) {
+    throw new Error(`${setting} must represent a delay between 1 and 2147483647 milliseconds.`);
+  }
+}
+
 export function validateBotConfig(config) {
   if (
     !config?.discord ||
@@ -1203,11 +1214,14 @@ export function validateBotConfig(config) {
   validateDerivedIndexPath(config.search.derivedIndexPath ?? "logs/derived-indexes");
   validateRelativePath(config.ai.usageStatePath, "AI_USAGE_STATE_PATH");
   validateRelativePath(config.security.auditLogPath, "AUDIT_LOG_PATH");
-  if (!Number.isSafeInteger(config.versions.checkIntervalMs) || config.versions.checkIntervalMs <= 0) {
-    throw new Error("The version-check interval must be a positive integer.");
+  validateTimerDelay(config.versions.checkIntervalMs, "VERSION_CHECK_INTERVAL_HOURS");
+  validateTimerDelay(config.versions.requestTimeoutMs, "VERSION_CHECK_TIMEOUT_SECONDS");
+  const { paperVersion, paperChannels } = config.versions;
+  if (paperChannels?.length !== 1 || !isRecommendedPaper(paperVersion, paperChannels[0])) {
+    throw new Error(`Zrips requires PAPER_VERSION=${ZRIPS_PAPER_VERSION} and PAPER_VERSION_CHANNELS=STABLE.`);
   }
-  if (!Number.isSafeInteger(config.versions.requestTimeoutMs) || config.versions.requestTimeoutMs <= 0) {
-    throw new Error("The version-check timeout must be a positive integer.");
+  if (config.attention?.intervalMs != null) {
+    validateTimerDelay(config.attention.intervalMs, "ADMIN_ALERT_INTERVAL_MINUTES");
   }
   if (
     config.search.derivedIndexMaxArtifactBytes != null &&

@@ -66,6 +66,7 @@ function makeCatalog(generatedAt) {
       label: "Paper",
       version: "26.3",
       build: 87,
+      channel: "STABLE",
     },
     plugins: [],
     companions: [],
@@ -130,8 +131,7 @@ function makeNetworkConfig(workspaceRoot) {
 function createFetchFixture(t) {
   const state = {
     paperBuild: 87,
-    paperBuildsByVersion: {},
-    paperVersions: { "26.3": ["26.3"] },
+    paperBuildsByVersion: { "26.4.1": [] },
     cmiVersion: "1.0.0",
     cmilibVersion: "1.0.0",
     residenceVersion: "6.0.3.0",
@@ -151,12 +151,9 @@ function createFetchFixture(t) {
     let key;
     let body;
 
-    if (url === PAPER_API_ROOT) {
-      key = "paper-versions";
-      body = { versions: state.paperVersions };
-    } else if (url.startsWith(`${PAPER_API_ROOT}/versions/`)) {
+    if (url.startsWith(`${PAPER_API_ROOT}/versions/`)) {
       const version = decodeURIComponent(url.slice(`${PAPER_API_ROOT}/versions/`.length).split("/")[0]);
-      key = "paper";
+      key = version === "26.4.1" ? "paper-next" : "paper";
       body = state.paperBuildsByVersion[version] ?? [{ id: state.paperBuild, channel: "STABLE" }];
     } else if (url.startsWith(SPIGOT_RESOURCE)) {
       const id = Number(url.slice(SPIGOT_RESOURCE.length));
@@ -249,8 +246,8 @@ test("version checks recover from temporary HTTP failures through the resilience
     sleep: async (delayMs) => delays.push(delayMs),
     logger: { info() {}, warn() {}, error() {} },
     async fetch(input) {
-      if (input === PAPER_API_ROOT) {
-        return Response.json({ versions: { "26.3": ["26.3"] } });
+      if (input === `${PAPER_API_ROOT}/versions/26.4.1/builds`) {
+        return Response.json([]);
       }
       attempts += 1;
       if (attempts < 3) {
@@ -512,8 +509,8 @@ test("primary metadata rejects oversized streams without retrying and refuses re
     logger: { info() {}, warn() {}, error() {} },
     sleep: async () => {},
     async fetch(input, options) {
-      if (input === PAPER_API_ROOT) {
-        return Response.json({ versions: { "26.3": ["26.3"] } });
+      if (input === `${PAPER_API_ROOT}/versions/26.4.1/builds`) {
+        return Response.json([]);
       }
       calls += 1;
       optionsSeen.push(options);
@@ -658,8 +655,8 @@ test("primary version refreshes use bounded concurrency", async () => {
       peak = Math.max(peak, active);
       await new Promise((resolve) => setTimeout(resolve, 5));
       active -= 1;
-      if (input === PAPER_API_ROOT) {
-        return Response.json({ versions: { "26.3": ["26.3"] } });
+      if (input === `${PAPER_API_ROOT}/versions/26.4.1/builds`) {
+        return Response.json([]);
       }
       return String(input).includes("fill.papermc.io")
         ? Response.json([{ id: 87, channel: "STABLE" }])
@@ -893,7 +890,7 @@ test("startup budgets slow checks and lets unrelated providers through while Spi
   const { service, workspaceRoot } = await createPaperFixture(t, { requestTimeoutMs: 60_000, retryMaxAttempts: 3 }, {
     async fetch(input, { signal }) {
       calls.push(input);
-      if (input === PAPER_API_ROOT) return Response.json({ versions: {} });
+      if (input === `${PAPER_API_ROOT}/versions/26.4.1/builds`) return Response.json([]);
       if (input.startsWith(PAPER_API_ROOT)) return Response.json([{ id: 87, channel: "STABLE" }]);
       if (input.startsWith("https://example.test/")) return new Response("file=CMIB1.0.0.jar");
       if (!slow) return Response.json({ name: "1.0.0" });
@@ -975,15 +972,38 @@ test("overlapping recovery and reload share the pending request for the same res
   assert.equal(updated.companions.get("cmi-bungee").version, "1.1.0");
 });
 
+test("a delayed refresh cannot overwrite the catalog or state committed by a reload", async (t) => {
+  const { service, upstream, workspaceRoot } = await createPaperFixture(t);
+  await service.start();
+  upstream.paperBuild = 88;
+  const reload = await service.prepareReload();
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  upstream.respond = (url) => {
+    if (url.endsWith("/versions/26.3/builds")) {
+      started.resolve();
+      return pending.promise;
+    }
+  };
+  const refresh = service.refreshUpstream();
+  await started.promise;
+  const committed = reload.commit();
+  pending.resolve(Response.json([{ id: 87, channel: "STABLE" }]));
+  assert.equal((await refresh).catalog, committed.catalog);
+  assert.equal(service.getSnapshot().paper.build, 88);
+  await service.flushPersistence();
+  const state = JSON.parse(await fs.readFile(path.join(workspaceRoot, "logs/upstream-versions.json"), "utf8"));
+  assert.equal(state.paper.build, 88);
+});
+
 test("a temporary Paper preview failure recovers without alerting or querying stable again", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { service, upstream } = await createPaperFixture(t, { checkIntervalMs: 43_200_000 });
-  upstream.errors.set("paper-versions", new DOMException("timed out", "TimeoutError"));
+  upstream.errors.set("paper-next", new DOMException("timed out", "TimeoutError"));
   const initial = await service.start();
   assert.equal(evaluateAttention(initial).needsAttention, false);
   upstream.requests.length = 0;
   upstream.errors.clear();
-  upstream.paperVersions["26.4"] = ["26.4.1"];
   upstream.paperBuildsByVersion["26.4.1"] = [makePaperBuild("26.4.1", 81, "ALPHA")];
   t.mock.timers.tick(900_000);
   await new Promise(setImmediate);
@@ -992,7 +1012,7 @@ test("a temporary Paper preview failure recovers without alerting or querying st
   assert.equal(next.paperNext?.build, 81);
   assert.equal(next.paper.version, "26.3");
   assert.equal(evaluateAttention(next).needsAttention, false);
-  assert.deepEqual(upstream.requests, [PAPER_API_ROOT, PAPER_API_ROOT + "/versions/26.4.1/builds"]);
+  assert.deepEqual(upstream.requests, [PAPER_API_ROOT + "/versions/26.4.1/builds"]);
 });
 
 test("recovery never spins during an outage and is cancelled by a healthy reload or shutdown", async (t) => {
@@ -1034,7 +1054,7 @@ test("admin alerts identify the final failed checks without exposing response or
   let attempts = 0;
   globalThis.fetch.mock.mockImplementation(async (input) => {
     const url = String(input);
-    if (url === PAPER_API_ROOT) return Response.json({ versions: {} });
+    if (url === `${PAPER_API_ROOT}/versions/26.4.1/builds`) return Response.json([]);
     if (url.startsWith(PAPER_API_ROOT)) return new Response(privateText, { status: 522 });
     if (url.includes("/resources/3742/")) {
       attempts++;
@@ -1094,7 +1114,7 @@ test("latest shows one tracked stable Paper release in every scope without publi
   assert.equal(snapshot.paperStable, undefined);
   assert.deepEqual(upstream.requests.filter((url) => url.startsWith(PAPER_API_ROOT)), [
     `${PAPER_API_ROOT}/versions/26.3/builds`,
-    PAPER_API_ROOT,
+    `${PAPER_API_ROOT}/versions/26.4.1/builds`,
   ]);
   const plugin = { id: "cmi", label: "CMI" };
   for (const scope of ["context", "all"]) {
@@ -1132,69 +1152,66 @@ test("Paper selects the highest valid stable build only within the tracked versi
   assert.deepEqual(getVersionAttentionSummary(snapshot).updateKeys, ["paper"]);
   assert.deepEqual(upstream.requests.filter((url) => url.startsWith(PAPER_API_ROOT)), [
     `${PAPER_API_ROOT}/versions/26.3/builds`,
-    PAPER_API_ROOT,
+    `${PAPER_API_ROOT}/versions/26.4.1/builds`,
   ]);
   assert.match(formatPublicLatestVersions(snapshot, { id: "cmi" }), /stable `26\.3 build 176`/);
 });
 
-test("Paper 26.4 is an independent linked release in private, all-resources and public lookup", async (t) => {
+test("only stable 26.3 is recommended alongside the exact linked 26.4.1 release in private, all-resources and public lookup", async (t) => {
   const { service, upstream } = await createPaperFixture(t);
   const plugin = { id: "cmi", label: "CMI" };
-  const preview = makePaperBuild("26.4-rc-2", 2, "ALPHA");
-  upstream.paperVersions = {
-    "26.3": ["26.3"],
-    "26.4": ["26.40", "26.4-rc-2", "26.4-rc-1"],
-    "26.5": ["26.5"],
-  };
-  upstream.paperBuildsByVersion["26.4-rc-1"] = [makePaperBuild("26.4-rc-1", 15, "BETA")];
-  upstream.paperBuildsByVersion["26.4-rc-2"] = [makePaperBuild("26.4-rc-2", 1, "ALPHA"), preview];
+  const stable = makePaperBuild("26.3", 87, "STABLE");
+  const preview = makePaperBuild("26.4.1", 90, "BETA");
+  upstream.paperBuildsByVersion["26.3"] = [stable];
+  upstream.paperBuildsByVersion["26.4"] = [makePaperBuild("26.4", 999, "STABLE")];
+  upstream.paperBuildsByVersion["26.4.1"] = [preview, makePaperBuild("26.4.1", 81, "ALPHA")];
 
   const first = await service.start();
   assert.deepEqual(upstream.requests.filter((url) => url.startsWith(PAPER_API_ROOT)), [
     `${PAPER_API_ROOT}/versions/26.3/builds`,
-    PAPER_API_ROOT,
-    `${PAPER_API_ROOT}/versions/26.4-rc-2/builds`,
+    `${PAPER_API_ROOT}/versions/26.4.1/builds`,
   ]);
   assert.equal(first.catalog.paper.version, "26.3");
   assert.equal(first.paper.build, 87);
-  assert.equal(first.paperNext.version, "26.4-rc-2");
-  const line = `- **[Paper 26.4](<${preview.downloads["server:default"].url}>):** \`26.4-rc-2 build 2\` ALPHA (upstream only)`;
+  assert.equal(first.paperNext.version, "26.4.1");
+  const line = `- **[Paper](<${preview.downloads["server:default"].url}>):** \`26.4.1 build 90\` BETA (upstream only)`;
   for (const output of [
     formatLatestVersions(first, plugin),
     formatLatestVersionMessages(first, plugin, "all").join("\n"),
     formatPublicLatestVersions(first, plugin),
   ]) {
     assert.ok(output.includes(line));
+    assert.ok(output.includes(stable.downloads["server:default"].url));
+    assert.equal(output.match(/recommended for Zrips/g)?.length, 1);
+    assert.ok(output.indexOf("recommended for Zrips") < output.indexOf(line));
     assert.match(output, /26\.3 build 87/);
-    assert.doesNotMatch(output, /update available|26\.4-rc-1|26\.40|26\.5/i);
+    assert.doesNotMatch(output, /update available|26\.4(?!\.1\b)|26\.5/i);
   }
   assert.equal(evaluateAttention(first).needsAttention, false);
   assert.deepEqual((await service.getVersionChanges(plugin, "all")).changes, []);
 
-  upstream.paperVersions["26.4"].unshift("26.4");
-  for (const [index, channel] of ["BETA", "EXPERIMENTAL", "STABLE"].entries()) {
-    upstream.paperBuildsByVersion["26.4"] = [makePaperBuild("26.4", index + 1, channel)];
+  for (const [index, channel] of ["ALPHA", "EXPERIMENTAL", "STABLE"].entries()) {
+    upstream.paperBuildsByVersion["26.4.1"] = [makePaperBuild("26.4.1", index + 1, channel)];
     const next = await service.refreshUpstream();
-    assert.ok(formatPublicLatestVersions(next, plugin).includes(`\`26.4 build ${index + 1}\` ${channel}`));
+    assert.ok(formatPublicLatestVersions(next, plugin).includes(`\`26.4.1 build ${index + 1}\` ${channel}`));
     assert.equal(next.paper.version, "26.3");
     assert.deepEqual(getVersionAttentionSummary(next).updateKeys, []);
   }
 });
 
-test("26.4 metadata outages retain the matching link and do not affect tracked release health", async (t) => {
+test("26.4.1 metadata outages retain the matching link and do not affect tracked release health", async (t) => {
   const { service, upstream, createService, workspaceRoot } = await createPaperFixture(t);
   const plugin = { id: "cmi", label: "CMI" };
-  const preview = makePaperBuild("26.4", 3, "EXPERIMENTAL");
+  const preview = makePaperBuild("26.4.1", 3, "EXPERIMENTAL");
   const url = preview.downloads["server:default"].url;
-  upstream.paperVersions["26.4"] = ["26.4"];
-  upstream.paperBuildsByVersion["26.4"] = [preview];
+  upstream.paperBuildsByVersion["26.4.1"] = [preview];
   await service.start();
   service.stop();
   await service.flushPersistence();
   const statePath = path.join(workspaceRoot, "logs/upstream-versions.json");
   assert.equal(JSON.parse(await fs.readFile(statePath, "utf8")).paperNext.downloadUrl, url);
 
-  upstream.failures.add("paper-versions");
+  upstream.failures.add("paper-next");
   const restarted = createService();
   const retained = await restarted.start();
   assert.equal(retained.paperNext.stale, true);
@@ -1205,20 +1222,38 @@ test("26.4 metadata outages retain the matching link and do not affect tracked r
   assert.match(formatLatestVersions(retained, plugin), /EXPERIMENTAL \(upstream only\).*last known/);
 
   upstream.failures.clear();
-  upstream.paperBuildsByVersion["26.4"] = [
+  upstream.paperBuildsByVersion["26.4.1"] = [
     { ...preview, id: 4, channel: "BETA" }, // URL still points at build 3.
   ];
   const recovered = await restarted.refreshUpstream();
   assert.equal(recovered.paperNext.stale, false);
   const output = formatPublicLatestVersions(recovered, plugin);
-  assert.match(output, /Paper 26\.4:\*\* `26\.4 build 4` BETA/);
+  assert.match(output, /Paper:\*\* `26\.4\.1 build 4` BETA/);
   assert.ok(!output.includes(url));
-  assert.doesNotMatch(await fs.readFile(statePath, "utf8"), /paper-26\.4-3\.jar/);
+  assert.doesNotMatch(await fs.readFile(statePath, "utf8"), /paper-26\.4\.1-3\.jar/);
 
-  delete upstream.paperVersions["26.4"];
+  upstream.paperBuildsByVersion["26.4.1"] = [];
   const absent = await restarted.refreshUpstream();
   assert.equal(absent.paperNext, null);
   assert.doesNotMatch(formatPublicLatestVersions(absent, plugin), /26\.4/);
+});
+
+test("legacy preview caches cannot bring back a different comparison version during an outage", async (t) => {
+  const { upstream, workspaceRoot, createService } = await createPaperFixture(t);
+  const statePath = path.join(workspaceRoot, "logs/upstream-versions.json");
+  await fs.mkdir(path.dirname(statePath), { recursive: true });
+  upstream.failures.add("paper-next");
+  for (const version of ["26.4", "26.4-rc-2", "26.4.1-rc-1", "26.4.2", "26.40"]) {
+    const paperNext = { version, build: 99, channel: "BETA" };
+    await fs.writeFile(statePath, JSON.stringify({ schemaVersion: 1, paperNext }));
+    const service = createService();
+    const snapshot = await service.start();
+    assert.equal(snapshot.paperNext, null);
+    assert.doesNotMatch(formatPublicLatestVersions({ ...snapshot, paperNext }, { id: "cmi" }), /26\.4/);
+    service.stop();
+    await service.flushPersistence();
+    assert.equal(JSON.parse(await fs.readFile(statePath, "utf8")).paperNext, undefined);
+  }
 });
 
 test("Paper unavailability never falls back to another version or a preview", async (t) => {
@@ -1238,6 +1273,7 @@ test("Paper unavailability never falls back to another version or a preview", as
   assert.deepEqual(getVersionAttentionSummary(snapshot).unavailableKeys, ["paper"]);
   const output = formatPublicLatestVersions(snapshot, { id: "cmi" });
   assert.match(output, /Paper:\*\* stable \(upstream unavailable\)/);
+  assert.match(output, /26\.3 recommended for Zrips/);
   assert.doesNotMatch(output, /26\.2|BETA|beta|174/);
   await service.flushPersistence();
   const persisted = JSON.parse(await fs.readFile(statePath, "utf8"));

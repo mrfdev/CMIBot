@@ -313,6 +313,7 @@ test("help formatting stays context aware after extraction", () => {
   assert.match(message, /`limit: 1-15`/);
   assert.match(message, /summary: true\|false.*disabled/i);
   assert.match(message, /latest changes:true/);
+  assert.match(message, /stable Paper 26\.3 for Zrips.*26\.4\.1 separately/);
   assert.match(message, /related: true\|false.*matching references across supported profiles/i);
   assert.match(message, /cmd balance related:true/);
 });
@@ -717,8 +718,10 @@ test("Discord related searches resolve safe cross-profile references only", asyn
   assert.equal(auditEvents.at(-1).relatedReferenceCount, 2);
 });
 
-test("Discord search offers YAML expansion only for safe indexed paths", async () => {
-  async function runSearch(relativePath, sessionId) {
+test("Discord search only offers safe YAML from the same cache generation", async () => {
+  async function runSearch(relativePath, sessionId, changeDuring = "") {
+    let generation = 3;
+    let searches = 0;
     const entries = extractEntriesFromText("Root:\n  Setting: needle", relativePath);
     const responses = [];
     const plugin = makePlugin();
@@ -742,9 +745,9 @@ test("Discord search offers YAML expansion only for safe indexed paths", async (
           return { keyword: "needle", file: "", mode: "exact" }[name] ?? null;
         },
         getInteger: () => null,
-        getBoolean: () => false,
+        getBoolean: (name) => name === "summary" && changeDuring === "summary",
       },
-      async deferReply() {},
+      async deferReply() { if (changeDuring === "defer") generation++; },
       async editReply(payload) {
         responses.push(payload);
       },
@@ -772,24 +775,38 @@ test("Discord search offers YAML expansion only for safe indexed paths", async (
           lookupCooldownSeconds: 0,
           summaryCooldownSeconds: 0,
         },
-        discord: { aiRoleIds: ["admin-role"] },
+        discord: { aiRoleIds: ["support-role"] },
+        ai: { maxEvidenceItems: 3, maxEvidenceChars: 500 },
         sharedDebugRoots: [],
         formatDisplayPath: (_pluginId, pathValue) => pathValue,
       },
       searchCache: {
         getEntries: () => entries,
-        getGeneration: () => 3,
+        getGeneration: () => generation,
       },
-      aiEnabled: false,
-      resolveAiService: async () => null,
+      aiEnabled: true,
+      resolveAiService: async () => ({
+        async answer() {
+          generation++;
+          return { generated: true, answer: "obsolete summary" };
+        },
+      }),
       cooldowns: { check: () => ({ allowed: true, retryAfterSeconds: 0 }) },
       logEvent: async () => {},
       logRateLimitEvent: async () => {},
-      metrics: { recordSearch() {} },
+      metrics: { recordSearch() { searches++; } },
       pagination,
     });
 
-    return { response: responses[0], pagination };
+    return { response: responses[0], pagination, searches };
+  }
+
+  for (const change of ["defer", "summary"]) {
+    const { response, pagination, searches } = await runSearch("CMIPlugin/CMI/config.yml", "staleContext01", change);
+    assert.equal(searches, change === "defer" ? 0 : 1);
+    assert.equal(pagination.getSessionCount(), 0);
+    assert.match(response.content, /data changed/);
+    assert.doesNotMatch(response.content, /needle|obsolete summary/);
   }
 
   const safe = await runSearch("CMIPlugin/CMI/config.yml", "safeContext01");

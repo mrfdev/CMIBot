@@ -28,6 +28,7 @@
     "docs:check": "node scripts/generate-config-docs.mjs --check",
     "smoke:java27": "node scripts/smoke-paper-runtime.mjs --expect 27 --label java27",
     "check:paper": "node scripts/verify-paper-compatibility.mjs",
+    "check:public": "node scripts/check-public-data.mjs",
     "audit:deps": "npm audit --omit=dev --audit-level=moderate",
     "outdated:deps": "npm outdated --depth=0",
     "update:check": "node scripts/safe-update.mjs --check",
@@ -37,10 +38,9 @@
     "check": "npm run check:bot && node scripts/verify-paper-compatibility.mjs --offline"
   },
   "engines": {
-    "node": "^26.12.1"
+    "node": "^26.15.1"
   },
   "dependencies": {
-    "discord.js": "^14.27.0",
-    "dotenv": "^18.0.5"
+    "discord.js": "^14.29.0"
   }
 }

@@ -21,6 +21,15 @@ test("log source paths do not count as material matches", () => {
   assert.deepEqual(result.matches.map((item) => item.entry.key), ["OAK_LOG", "STRIPPED_OAK_LOG"]);
 });
 
+test("exact prefers a phrase then tries all its terms while broad also returns partial matches", () => {
+  const entries = extractEntriesFromText("First: global support chat\nSecond: global news", "config.yml");
+  const keys = (mode) => lexicalSearchWithStats("global chat", entries, { mode }).matches.map(({ entry }) => entry.key);
+  assert.deepEqual(keys("exact"), ["First"]);
+  assert.deepEqual(keys("broad").sort(), ["First", "Second"]);
+  entries.push(...extractEntriesFromText("Third: global chat", "other.yml"));
+  assert.deepEqual(keys("exact"), ["Third"]);
+});
+
 test("YAML source filenames do not count as configuration matches", () => {
   const entries = extractEntriesFromText(
     ["UsePaperType: true", "Enabled: false"].join("\n"),

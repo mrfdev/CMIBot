@@ -77,15 +77,15 @@ Only a loopback Ollama service and local model are supported. External and paid 
 | `VERSION_CATALOG_PATH` | relative-path | no | public | `data/versions.json` | Repository-relative clean-server version catalog. |
 | `VERSION_STATE_PATH` | relative-path | no | public | `logs/upstream-versions.json` | Repository-relative persistent last-known upstream state. |
 | `VERSION_CHECK_ENABLED` | boolean | no | public | `true` | Enable live upstream version checks. |
-| `VERSION_CHECK_INTERVAL_HOURS` | integer | no | public | `12` | Hours between scheduled upstream checks. |
-| `VERSION_CHECK_TIMEOUT_SECONDS` | integer | no | public | `8` | Timeout for each upstream request. |
+| `VERSION_CHECK_INTERVAL_HOURS` | integer | no | public | `12` | Hours between scheduled upstream checks (1 to 596). |
+| `VERSION_CHECK_TIMEOUT_SECONDS` | integer | no | public | `8` | Timeout for each upstream request in seconds (1 to 2147483). |
 | `VERSION_CHECK_MAX_ATTEMPTS` | integer | no | public | `3` | Maximum attempts for a temporary upstream failure. |
 | `VERSION_CHECK_RETRY_BASE_MS` | integer | no | public | `250` | Initial upstream retry delay in milliseconds. |
 | `VERSION_CHECK_RETRY_MAX_MS` | integer | no | public | `2000` | Maximum upstream retry delay in milliseconds. |
 | `VERSION_CHECK_CIRCUIT_FAILURE_THRESHOLD` | integer | no | public | `3` | Consecutive failed refreshes before a resource circuit opens. |
 | `VERSION_CHECK_CIRCUIT_COOLDOWN_SECONDS` | integer | no | public | `300` | Cooldown before an open resource circuit permits a recovery probe. |
-| `PAPER_VERSION` | string | no | public | `26.3` | Paper version line checked upstream. |
-| `PAPER_VERSION_CHANNELS` | csv | no | public | `STABLE` | Comma-separated accepted Paper release channels. |
+| `PAPER_VERSION` | string | no | public | `26.3` | Required Paper line for the Zrips clean snapshot. |
+| `PAPER_VERSION_CHANNELS` | csv | no | public | `STABLE` | Only STABLE is accepted for the Zrips clean snapshot. |
 
 ## Rate limits and cooldowns
 
@@ -113,7 +113,7 @@ Alerts are disabled unless DISCORD_ADMIN_ALERT_CHANNEL_ID is configured.
 
 | Variable | Type | Required | Exposure | Default | Description |
 | --- | --- | --- | --- | --- | --- |
-| `ADMIN_ALERT_INTERVAL_MINUTES` | integer | no | public | `15` | Minutes between aggregate data-health checks. |
+| `ADMIN_ALERT_INTERVAL_MINUTES` | integer | no | public | `15` | Minutes between aggregate data-health checks (1 to 35791). |
 | `ADMIN_ALERT_REMINDER_HOURS` | integer | no | public | `24` | Hours before repeating an unchanged alert. |
 | `CLEAN_DATA_STALE_HOURS` | integer | no | public | `48` | Maximum clean-snapshot age before an alert. |
 | `UPSTREAM_CHECK_STALE_HOURS` | integer | no | public | `24` | Maximum upstream-check age before an alert. |

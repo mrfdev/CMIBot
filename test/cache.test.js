@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { createSearchCache } from "../src/cache.js";
 
@@ -65,6 +68,35 @@ test("a failed cache reload leaves every active profile unchanged", async () => 
   assert.strictEqual(cache.getEntries("example", "language"), oldLanguageEntries);
   assert.strictEqual(cache.getPluginSummary("example"), oldPluginSummary);
   assert.strictEqual(cache.getGlobalSummary().lastReloadedAt, oldReloadedAt);
+});
+
+test("curated entries may duplicate but cannot mask a missing or empty required index on reload", async (t) => {
+  const config = makeConfig();
+  config.workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-source-check-"));
+  t.after(() => fs.rm(config.workspaceRoot, { recursive: true, force: true }));
+  config.search = { derivedIndexEnabled: true };
+  const file = "ExamplePlugin/data/generated-commands.log";
+  const generated = path.join(config.workspaceRoot, file);
+  await fs.mkdir(path.dirname(generated), { recursive: true });
+  await fs.writeFile(path.join(path.dirname(generated), "commands.log"), "/help\n");
+  await fs.writeFile(generated, "/help\n");
+  config.plugins.example.profiles = {
+    command: {
+      name: "command", sourceType: "log", parserType: "delimited",
+      requiredFiles: [file], include: ["ExamplePlugin/data/*.log", file],
+    },
+  };
+  const cache = createSearchCache(config);
+  await cache.warm();
+  await cache.reloadAll();
+  const active = cache.getEntries("example", "command");
+  assert.equal(active.length, 1);
+  await fs.unlink(generated);
+  await assert.rejects(() => cache.reloadAll(), /required generated index/);
+  assert.strictEqual(cache.getEntries("example", "command"), active);
+  await fs.writeFile(generated, "  \n");
+  await assert.rejects(() => cache.reload({ pluginId: "example", profileName: "command" }), /required generated index/);
+  assert.strictEqual(cache.getEntries("example", "command"), active);
 });
 
 test("prepared cache data stays invisible until its transaction commits", async () => {

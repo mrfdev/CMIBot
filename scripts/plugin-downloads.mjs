@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isRecommendedPaper, ZRIPS_PAPER_VERSION } from "../src/paperPolicy.js";
 import { comparePluginRelease, PLACEHOLDER_DEV } from "../src/versionComparison.js";
 import { createVersionService } from "../src/versionCatalog.js";
 import { describeFailure, upstreamFailureCode } from "../src/upstreamResilience.js";
@@ -96,10 +97,10 @@ async function jarNames(directory) {
 export async function scanDownloads(root, { downloads = path.join(os.homedir(), "Downloads"), originFor = downloadOrigin } = {}) {
   const compatibility = await readRuntimeCompatibility(root);
   const catalog = JSON.parse(await fs.readFile(path.join(root, "data/versions.json"), "utf8"));
-  if (compatibility.paperVersion !== "26.3" || compatibility.paperChannel !== "STABLE" ||
-      catalog.paper.version !== "26.3" || catalog.paper.channel !== "STABLE" ||
+  if (!isRecommendedPaper(compatibility.paperVersion, compatibility.paperChannel) ||
+      !isRecommendedPaper(catalog.paper.version, catalog.paper.channel) ||
       !Number.isSafeInteger(compatibility.paperBuild) || compatibility.paperBuild < catalog.paper.build) {
-    throw new Error("Automatic plugin refresh requires the stable 26.3 Paper pin without a downgrade.");
+    throw new Error(`Automatic plugin refresh requires the stable ${ZRIPS_PAPER_VERSION} Paper pin without a downgrade.`);
   }
   const { templateDirectory } = runtimeServerPaths(root, compatibility);
   const plugins = path.join(templateDirectory, "plugins");
@@ -261,7 +262,7 @@ export async function verifyExport(root, plan, catalog) {
     return replacement ? { ...plugin, version: replacement.version, jar: replacement.jar, build: replacement.build } : plugin;
   });
   const inventory = (plugins) => plugins.map(({ id, pluginName, version, build, jar }) => [id, pluginName, version, build, jar]).sort();
-  if (catalog.paper.version !== "26.3" || catalog.paper.channel !== "STABLE" ||
+  if (!isRecommendedPaper(catalog.paper.version, catalog.paper.channel) ||
       catalog.paper.build !== plan.compatibility.paperBuild || !isDeepStrictEqual(catalog.companions, plan.catalog.companions) ||
       !isDeepStrictEqual(inventory(catalog.plugins), inventory(expected))) {
     throw new Error("Unexpected plugin, companion or Paper change in the clean export.");

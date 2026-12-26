@@ -47,6 +47,7 @@ function makeProfileFingerprint(profile, sourceFingerprint) {
     allowEmpty: profile.allowEmpty === true,
     include: [...(profile.include ?? [])],
     exclude: [...(profile.exclude ?? [])],
+    requiredFiles: profile.requiredFiles,
   };
   return createHash("sha256")
     .update(String(DERIVED_INDEX_FORMAT_VERSION))

@@ -197,7 +197,7 @@ export async function runSafeSourceUpdate({
 
   if (dependencyManifestsChanged(changedFiles)) {
     log("[update] Dependency manifests changed; installing the committed lockfile with npm ci...");
-    await runner.inherit("npm", ["ci"]);
+    await runner.inherit("npm", ["ci", "--ignore-scripts"]);
   }
 
   log("[update] Running bot syntax checks and tests before restart...");

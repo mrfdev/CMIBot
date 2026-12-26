@@ -194,3 +194,50 @@ test("pagination bounds retained results and in-memory session count", () => {
   const firstNext = first.payload.components[0].components[2].custom_id;
   assert.equal(pagination.resolveButton(firstNext, validContext()).status, "expired");
 });
+
+test("linked material pages expose every retained result once within Discord's message limit", () => {
+  const pagination = createResultPagination();
+  const results = makeResults(25).map((entry, index) => ({
+    ...entry,
+    yamlPath: `STONE_${index}`,
+    sourceUrl: `https://github.com/example/project/blob/${"a".repeat(40)}/ExamplePlugin/data/materials.log#L${index + 1}`,
+  }));
+  const session = makeSession(pagination, {
+    keyword: "stone", pageSize: 25, results, totalMentions: results.length, options: { layout: "materialList" },
+  });
+  const seen = [];
+  let { payload } = session;
+  let previous;
+  for (let page = 0; page < results.length; page += 1) {
+    assert.ok(payload.content.length <= 2_000);
+    assert.doesNotMatch(payload.content, /Trimmed/);
+    const matches = [...payload.content.matchAll(/STONE_\d+/g)];
+    assert.ok(matches.length);
+    seen.push(...matches.map(([material]) => material));
+    const controls = payload.components[0].components;
+    if (controls[2].disabled) {
+      previous = controls[0].custom_id;
+      break;
+    }
+    payload = pagination.resolveButton(controls[2].custom_id, validContext()).payload;
+  }
+  assert.deepEqual(seen, results.map((entry) => entry.yamlPath));
+  assert.equal(pagination.resolveButton(previous, validContext()).status, "ok");
+});
+
+test("variable page boundaries also bound context selections and never retain inert sessions", () => {
+  const pagination = createResultPagination();
+  const plain = makeSession(pagination, { results: [{ yamlPath: "STONE" }], options: { layout: "materialList" } });
+  assert.equal(plain.sessionId, null);
+  assert.equal(pagination.getSessionCount(), 0);
+  const results = makeResults(5);
+  for (const entry of results) entry.snippet = "a".repeat(850);
+  const { payload } = makeSession(pagination, { results, totalMentions: 5, pageSize: 5 });
+  const menu = payload.components[1].components[0];
+  const nextIndex = String(menu.options.length);
+  assert.ok(menu.options.length < 5);
+  assert.equal(pagination.resolveContextSelection(menu.custom_id, nextIndex, validContext()).status, "invalid-selection");
+  const next = pagination.resolveButton(payload.components[0].components[2].custom_id, validContext());
+  assert.equal(next.payload.components[1].components[0].options[0].value, nextIndex);
+  assert.equal(pagination.resolveContextSelection(menu.custom_id, nextIndex, validContext()).status, "ok");
+});

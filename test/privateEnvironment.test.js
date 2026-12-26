@@ -30,6 +30,30 @@ test("owner-only environment files load without overriding process values", asyn
   }
 });
 
+test("native environment parsing handles a BOM, CRLF, quoted values and comments", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-private-env-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const environmentPath = path.join(root, ".env");
+  await fs.writeFile(environmentPath, [
+    '\uFEFFexport QUOTED="value # with spaces"',
+    "UNQUOTED=value # comment",
+    'MULTILINE="first\\nsecond"',
+    "LITERAL='${QUOTED}'",
+    "EMPTY=",
+    "",
+  ].join("\r\n"), { mode: 0o600 });
+
+  const target = {};
+  await loadPrivateEnvironment({ environmentPath, target });
+  assert.deepEqual(target, {
+    QUOTED: "value # with spaces",
+    UNQUOTED: "value",
+    MULTILINE: "first\nsecond",
+    LITERAL: "${QUOTED}",
+    EMPTY: "",
+  });
+});
+
 test("environment reads reject broad permissions and symbolic links", async () => {
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-private-env-"));
   const environmentPath = path.join(temporaryRoot, ".env");

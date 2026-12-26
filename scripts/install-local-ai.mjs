@@ -9,13 +9,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { OllamaProvider, normalizeLoopbackOllamaBaseUrl } from "../src/ollama.js";
+import { readBoundedResponseJson } from "../src/upstreamResponse.js";
 import { stableServiceExecutable } from "./service-executable.mjs";
 
 const execFileAsync = promisify(execFile);
 const OLLAMA_LABEL = "com.mrfdev.cmibot.ollama";
 const APPROVED_MODEL = "qwen3:8b";
 const MAX_CONFIG_BYTES = 64 * 1024;
-const MAX_API_RESPONSE_BYTES = 1024 * 1024;
 const MINIMUM_FREE_BYTES = 8n * 1024n * 1024n * 1024n;
 const PUBLIC_STAGE_LABELS = Object.freeze({
   preflight: "configuration preflight",
@@ -294,12 +294,6 @@ async function installLaunchAgent({ executable, stateDirectory, logsDirectory, b
   return launchctl;
 }
 
-async function readBoundedJson(response) {
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > MAX_API_RESPONSE_BYTES) throw new Error("oversized-response");
-  return JSON.parse(text);
-}
-
 async function waitForService({ launchctl, baseUrl, fetchImpl }) {
   const timeoutMs = configuredMilliseconds("CMIBOT_OLLAMA_START_TIMEOUT_MS", 120_000, 300_000);
   const deadline = Date.now() + timeoutMs;
@@ -332,7 +326,7 @@ async function verifyModelInstalled(baseUrl, fetchImpl) {
     headers: { accept: "application/json" },
   });
   if (!response.ok) throw new Error("ollama-unavailable");
-  const body = await readBoundedJson(response);
+  const body = await readBoundedResponseJson(response);
   if (!Array.isArray(body.models) || !body.models.some((item) => item?.name === APPROVED_MODEL || item?.model === APPROVED_MODEL)) {
     throw new Error("model-unavailable");
   }

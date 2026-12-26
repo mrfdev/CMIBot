@@ -1,6 +1,7 @@
+import { readBoundedResponseText } from "./upstreamResponse.js";
+
 const LOCAL_HOSTS = new Set(["127.0.0.1", "[::1]"]);
 const MODEL_NAME_PATTERN = /^[a-z0-9][a-z0-9._/-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
-const MAX_PROVIDER_RESPONSE_BYTES = 1024 * 1024;
 
 export class OllamaError extends Error {
   constructor(code) {
@@ -52,9 +53,12 @@ function boundedInteger(value, minimum, maximum, fallback) {
 }
 
 async function readBoundedJson(response) {
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > MAX_PROVIDER_RESPONSE_BYTES) {
-    throw new OllamaError("response-too-large");
+  let text;
+  try {
+    text = await readBoundedResponseText(response, { label: "Local model" });
+  } catch (error) {
+    if (error.code === "response-too-large") throw new OllamaError(error.code);
+    throw error;
   }
   try {
     return JSON.parse(text);
@@ -132,6 +136,7 @@ export class OllamaProvider {
         headers: { accept: "application/json" },
       });
       if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
         return { ready: false, reason: "service-unavailable" };
       }
       const body = await readBoundedJson(response);
@@ -207,6 +212,7 @@ export class OllamaProvider {
         }),
       });
       if (!response.ok) {
+        await response.body?.cancel?.().catch(() => {});
         throw new OllamaError(response.status === 404 ? "model-missing" : "service-unavailable");
       }
       const body = await readBoundedJson(response);

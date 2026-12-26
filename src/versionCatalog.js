@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { serviceLogger } from "./logger.js";
+import { COMPARISON_PAPER_VERSION, isRecommendedPaper, ZRIPS_PAPER_VERSION } from "./paperPolicy.js";
 import { validateVersionCatalog } from "./startupValidation.js";
 import { createVersionChangesService } from "./versionChanges.js";
 import {
@@ -37,8 +38,6 @@ const NUMERIC_RELEASE = /^\d+(?:\.\d+)+$/;
 const FALLBACK_LABELS = new Map([["spigot", "Spigot"], ["maven", "Maven metadata"]]);
 const PAPER_API_ROOT = "https://fill.papermc.io/v3/projects/paper";
 const PAPER_RELEASE_VERSION = /^\d+\.\d+(?:\.\d+)?$/;
-const NEXT_PAPER_VERSION_PATTERN = /^26\.4(?:\.\d+)?(?:-[A-Za-z0-9][A-Za-z0-9._+-]*)?$/;
-const MAX_NEXT_PAPER_VERSIONS = 8;
 const PERSISTED_STATE_SCHEMA_VERSION = 1;
 const MAX_PERSISTED_STATE_BYTES = 1024 * 1024;
 const MAX_PRIMARY_FETCH_CONCURRENCY = 4;
@@ -89,8 +88,8 @@ function withPaperDownload(record, value) {
   return downloadUrl ? { ...record, downloadUrl } : record;
 }
 
-function isNextPaperVersion(version) {
-  return Boolean(tryNormalizeVersionIdentifier(version) && NEXT_PAPER_VERSION_PATTERN.test(version));
+function paperRecommendation(version, channel) {
+  return isRecommendedPaper(version, channel) ? " (recommended for Zrips)" : "";
 }
 
 function escapeRegex(value) {
@@ -293,16 +292,19 @@ function formatPluginVersionLine(plugin, upstream, checkEnabled) {
 }
 
 function formatPaperVersionLine(paper, upstream, checkEnabled) {
-  const label = linkedLabel(paper.label, paper.projectUrl);
+  const download = checkEnabled && upstream?.version === paper.version && upstream.channel === "STABLE"
+    ? paperDownloadUrl(upstream.downloadUrl, upstream.version, upstream.build)
+    : null;
+  const label = linkedLabel(paper.label, download || paper.projectUrl);
   const localBuild = paper.build == null ? "unknown" : paper.build;
   const localChannel = paper.channel && paper.channel !== "unknown" ? ` ${paper.channel}` : "";
   const prefix = `- **${label}:** clean snapshot ${formatInlineVersion(`${paper.version} build ${localBuild}${localChannel}`, "Clean Paper version")}`;
 
   if (!checkEnabled) {
-    return `${prefix} (upstream checks disabled)`;
+    return `${prefix}${paperRecommendation(paper.version, paper.channel)} (upstream checks disabled)`;
   }
   if (!upstream?.build) {
-    return `${prefix} (upstream unavailable)`;
+    return `${prefix}${paperRecommendation(paper.version, paper.channel)} (upstream unavailable)`;
   }
 
   const upstreamVersion = normalizeVersionIdentifier(upstream.version, "Upstream Paper version");
@@ -311,7 +313,8 @@ function formatPaperVersionLine(paper, upstream, checkEnabled) {
   const localMatchesVersion = String(paper.version) === upstreamVersion;
   const comparison = localMatchesVersion ? Number(localBuild) - upstreamBuild : compareVersions(paper.version, upstreamVersion);
   const status = comparison === 0 ? "current" : comparison < 0 ? "**update available**" : "snapshot newer than upstream listing";
-  return `${prefix} | upstream ${formatInlineVersion(`${upstreamVersion} build ${upstreamBuild} ${upstreamChannel}`, "Upstream Paper version")} (${status}${formatFreshnessSuffix(upstream)})`;
+  const recommendation = localMatchesVersion ? paperRecommendation(upstreamVersion, upstreamChannel) : "";
+  return `${prefix} | upstream ${formatInlineVersion(`${upstreamVersion} build ${upstreamBuild} ${upstreamChannel}`, "Upstream Paper version")} (${status}${formatFreshnessSuffix(upstream)})${recommendation}`;
 }
 
 function formatCompanionVersionLine(companion, upstream, checkEnabled) {
@@ -350,7 +353,9 @@ function formatPublicPluginVersionLine(plugin, upstream, verifiedNewer) {
 function formatPublicPaperVersionLine(snapshot) {
   const upstream = snapshot.paper;
   if (!upstream) {
-    return `- **Paper:** stable (${snapshot.checkedAt ? "upstream unavailable" : "check pending"})`;
+    const { version, channel } = snapshot.catalog.paper;
+    const guidance = isRecommendedPaper(version, channel) ? ` · ${version} recommended for Zrips` : "";
+    return `- **Paper:** stable (${snapshot.checkedAt ? "upstream unavailable" : "check pending"})${guidance}`;
   }
   const version = normalizeVersionIdentifier(upstream.version, "Public Paper version");
   const build = normalizeBuild(upstream.build, "Public Paper build");
@@ -360,18 +365,18 @@ function formatPublicPaperVersionLine(snapshot) {
   }
   const freshness = upstream.stale ? " **(last known; live refresh unavailable)**" : "";
   const downloadLabel = linkedLabel("Paper", paperDownloadUrl(upstream.downloadUrl, version, build));
-  return `- **${downloadLabel}:** stable ${formatInlineVersion(`${version} build ${build}`, "Public Paper version")}${freshness}`;
+  return `- **${downloadLabel}:** stable ${formatInlineVersion(`${version} build ${build}`, "Public Paper version")}${paperRecommendation(version, channel)}${freshness}`;
 }
 
 function formatNextPaperVersionLine(snapshot) {
   const paper = snapshot.paperNext;
-  if (!snapshot.checkEnabled || snapshot.catalog.paper.version !== "26.3" || !isNextPaperVersion(paper?.version)) {
+  if (!snapshot.checkEnabled || snapshot.catalog.paper.version !== ZRIPS_PAPER_VERSION || paper?.version !== COMPARISON_PAPER_VERSION) {
     return null;
   }
 
   const { version, build, channel } = paper;
   const release = formatInlineVersion(`${version} build ${normalizeBuild(build)}`);
-  const label = linkedLabel("Paper 26.4", paperDownloadUrl(paper.downloadUrl, version, build));
+  const label = linkedLabel("Paper", paperDownloadUrl(paper.downloadUrl, version, build));
   const freshness = paper.stale ? " **(last known; live refresh unavailable)**" : "";
   return `- **${label}:** ${release} ${normalizeChannel(channel)} (upstream only)${freshness}`;
 }
@@ -759,13 +764,13 @@ export function createVersionService(config, dependencies = {}) {
           right.build - left.build || Number(Boolean(right.downloadUrl)) - Number(Boolean(left.downloadUrl)),
         )[0] ?? null;
 
-      if (config.versions.paperVersion === "26.3") {
+      if (config.versions.paperVersion === ZRIPS_PAPER_VERSION) {
         const nextPaper = sanitizePersistedVersion(parsed.paperNext, {
           requireBuild: true,
           requireChannel: true,
           includePaperDownload: true,
         });
-        if (nextPaper?.build && isNextPaperVersion(nextPaper.version)) {
+        if (nextPaper?.build && nextPaper.version === COMPARISON_PAPER_VERSION) {
           state.paperNext = nextPaper;
         }
       }
@@ -909,33 +914,14 @@ export function createVersionService(config, dependencies = {}) {
   }
 
   async function checkNextPaper() {
-    // The optional release lookup has one network budget across discovery and build queries.
+    // This comparison is display-only, even if its channel changes to STABLE.
+    const version = COMPARISON_PAPER_VERSION;
     const deadline = AbortSignal.timeout(config.versions.requestTimeoutMs);
-    const project = await fetchJson("paper:26.4:versions", PAPER_API_ROOT, deadline);
-    if (!project?.versions || typeof project.versions !== "object" || Array.isArray(project.versions)) {
-      throw new Error("Paper returned an unexpected version inventory.");
-    }
-    const family = project.versions["26.4"];
-    if (family === undefined) {
-      return null;
-    }
-    if (!Array.isArray(family) || family.length > MAX_PROVIDER_ITEMS) {
-      throw new Error("Paper returned an unexpected 26.4 version list.");
-    }
-    // Fill lists version identifiers newest first. Build IDs restart for some previews.
-    const versions = [...new Set(family.filter(isNextPaperVersion))];
-    for (const version of versions.slice(0, MAX_NEXT_PAPER_VERSIONS)) {
-      const builds = await fetchPaperBuilds(version, "paper:26.4:builds", deadline);
-      if (builds.length === 0) {
-        continue;
-      }
-      const latest = latestPaperBuild(builds, version);
-      if (!latest) {
-        throw new Error("Paper returned no valid 26.4 builds.");
-      }
-      return latest;
-    }
-    return null;
+    const builds = await fetchPaperBuilds(version, `paper:${version}:builds`, deadline);
+    if (!builds.length) return null;
+    const latest = latestPaperBuild(builds, version);
+    if (!latest) throw new Error(`Paper returned no valid ${version} builds.`);
+    return latest;
   }
 
   async function checkPlaceholderFallback(known) {
@@ -1100,7 +1086,7 @@ export function createVersionService(config, dependencies = {}) {
         run: () => checkCompanion(companion),
       })),
     ].filter(({ key }) => !retryKeys || retryKeys.has(key));
-    const showNextPaper = config.versions.paperVersion === "26.3" && (!retryKeys || retryKeys.has("paperNext"));
+    const showNextPaper = config.versions.paperVersion === ZRIPS_PAPER_VERSION && (!retryKeys || retryKeys.has("paperNext"));
     const tasks = showNextPaper ? [...checks, { site: "paper", run: checkNextPaper }] : checks;
     const results = await settleWithConcurrency(tasks, MAX_PRIMARY_FETCH_CONCURRENCY);
     const checkedAt = new Date().toISOString();
@@ -1216,9 +1202,12 @@ export function createVersionService(config, dependencies = {}) {
     }
 
     inFlight = (async () => {
-      const catalog = activeState.catalog ?? (await readLocalCatalog());
-      const previousState = activeState.catalog ? activeState : await readPersistentState(catalog);
+      const initialState = activeState;
+      const catalog = initialState.catalog ?? (await readLocalCatalog());
+      const previousState = initialState.catalog ? initialState : await readPersistentState(catalog);
       const nextState = await buildState(catalog, previousState);
+      // A reload may have committed a newer catalog while the network was pending.
+      if (activeState !== initialState) return getSnapshot();
       activeState = nextState;
       scheduleRecovery(nextState);
       await queuePersistentStateWrite(nextState);

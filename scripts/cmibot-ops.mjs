@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { isLocalOllamaModelName, normalizeLoopbackOllamaBaseUrl } from "../src/ollama.js";
+import { readBoundedResponseJson } from "../src/upstreamResponse.js";
 import {
   readPrivateEnvironmentFile as readValidatedPrivateEnvironmentFile,
 } from "../src/privateEnvironment.js";
@@ -377,11 +378,7 @@ async function reportAiStatus() {
     if (!response.ok) {
       throw new Error("unavailable");
     }
-    const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > 1024 * 1024) {
-      throw new Error("unavailable");
-    }
-    const body = JSON.parse(text);
+    const body = await readBoundedResponseJson(response);
     const installed = Array.isArray(body.models) && body.models.some(
       (item) => item?.name === model || item?.model === model,
     );

@@ -6,7 +6,7 @@ import {
 import { createFallbackGroundedAnswer } from "../groundedAi.js";
 import { sanitizeForDisplay } from "../security.js";
 import { hasRole } from "./context.js";
-import { NO_MENTIONS } from "./constants.js";
+import { DATA_CHANGED, NO_MENTIONS } from "./constants.js";
 
 const DISCORD_MESSAGE_LIMIT = 2_000;
 
@@ -40,7 +40,7 @@ export function formatGroundedAnswerMessage(result, evidence) {
   const heading = result.generated ? "### Local Grounded Answer" : "### Indexed Evidence Fallback";
   const disclosure = result.generated
     ? `_Generated locally from the cited indexed evidence. Confidence: ${result.confidence}._`
-    : "_Deterministic fallback. No AI service received the question or evidence._";
+    : "_These citations come from the local search index._";
   const answer = sanitizeForDisplay(result.answer).slice(0, 1_000);
   const lines = [heading, answer];
   if (cited.length) {
@@ -160,6 +160,8 @@ export async function handleAskInteraction({
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   try {
+    const generation = searchCache.getGeneration?.();
+    const dataChanged = () => generation !== searchCache.getGeneration?.();
     const evidence = collectGroundedEvidence({
       question: validation.question,
       plugin: context.plugin,
@@ -168,9 +170,11 @@ export async function handleAskInteraction({
       runtimeInfo,
     });
     const service = await resolveAiService();
+    if (dataChanged()) return interaction.editReply(DATA_CHANGED);
     const result = service
       ? await service.answer({ question: validation.question, evidence, operation: "answer" })
       : createFallbackGroundedAnswer(evidence, "disabled");
+    if (dataChanged()) return interaction.editReply(DATA_CHANGED);
     await logEvent(interaction, {
       subcommand,
       questionLength: validation.question.length,
@@ -181,7 +185,7 @@ export async function handleAskInteraction({
       outcome: evidence.length ? "success" : "empty",
       detectedContext: context.pluginId,
     });
-    await interaction.editReply({
+    await interaction.editReply(dataChanged() ? DATA_CHANGED : {
       content: formatGroundedAnswerMessage(result, evidence),
       allowedMentions: NO_MENTIONS,
     });

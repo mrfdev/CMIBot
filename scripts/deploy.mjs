@@ -182,7 +182,7 @@ async function stageRelease({ commit, deployRoot, environment, git, npm, release
     await run(git, ["archive", "--format=tar", `--output=${archivePath}`, commit], { cwd: sourceRoot });
     await run(tar, ["-xf", archivePath, "-C", stagingPath], { cwd: sourceRoot });
     await fs.rm(archivePath, { force: true });
-    await run(npm, ["ci"], { cwd: stagingPath, env: environment });
+    await run(npm, ["ci", "--ignore-scripts"], { cwd: stagingPath, env: environment });
     await run(npm, ["run", "check:bot"], { cwd: stagingPath, env: environment });
     await fs.symlink(path.join(sourceRoot, ".env"), path.join(stagingPath, ".env"), "file");
     await fs.symlink(path.join(sourceRoot, "logs"), path.join(stagingPath, "logs"), "dir");

@@ -66,7 +66,7 @@ async function createDeploymentBoundaries(temporaryRoot, sourceRoot) {
       "case \":$PATH:\" in *\":$CMIBOT_TEST_BIN:\"*) ;; *) exit 65 ;; esac",
       "if [ -n \"${CMIBOT_TEST_NPM_LOG:-}\" ]; then printf '%s\\n' \"$*\" >> \"$CMIBOT_TEST_NPM_LOG\"; fi",
       "case \"$*\" in",
-      "  ci) exit 0 ;;",
+      "  'ci --ignore-scripts') exit 0 ;;",
       "  'run check:bot')",
       "    if [ \"${CMIBOT_TEST_NPM_FAIL_CHECK:-0}\" = \"1\" ]; then exit 42; fi",
       "    exit 0",
@@ -185,7 +185,7 @@ test("deploy uses npm beside the selected Node executable without an npm overrid
     });
 
     assert.match(result.stdout, new RegExp(`Deployed ${commit}\\.`));
-    assert.deepEqual((await fs.readFile(npmLog, "utf8")).trim().split("\n"), ["ci", "run check:bot"]);
+    assert.deepEqual((await fs.readFile(npmLog, "utf8")).trim().split("\n"), ["ci --ignore-scripts", "run check:bot"]);
     const currentRelease = await fs.realpath(path.join(sourceRoot, ".deploy", "current"));
     assert.equal(path.basename(currentRelease), commit);
     const serviceDefinition = await fs.readFile(

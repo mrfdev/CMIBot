@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { parse } from "dotenv";
+import { parseEnv } from "node:util";
 
 export const MAX_PRIVATE_ENVIRONMENT_BYTES = 256 * 1024;
 
@@ -98,7 +98,7 @@ export async function loadPrivateEnvironment({
     return false;
   }
 
-  const values = parse(contents);
+  const values = parseEnv(contents.replace(/^\uFEFF/, ""));
   for (const [name, value] of Object.entries(values)) {
     if (!Object.prototype.hasOwnProperty.call(target, name)) {
       target[name] = value;

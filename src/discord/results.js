@@ -2,7 +2,7 @@ import path from "node:path";
 import { formatCacheSummary } from "../cache.js";
 import { sanitizeForDisplay } from "../security.js";
 
-const DISCORD_MESSAGE_LIMIT = 2000;
+export const DISCORD_MESSAGE_LIMIT = 2000;
 const DEFAULT_MESSAGE_BATCH_LIMIT = 8;
 const TRIM_NOTICE = "_(Trimmed to fit Discord message limits.)_";
 

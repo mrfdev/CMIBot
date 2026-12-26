@@ -2,6 +2,21 @@
 
 This file records material LookupBot changes by ship date. User-facing examples intentionally omit private identifiers, infrastructure details, credentials, and host-specific paths.
 
+## 2026-12-26
+
+### Version checks and lookups
+
+- Recommend stable Paper 26.3 for Zrips. Show exactly 26.4.1 as a separate comparison with its official channel and matching JAR link. Query the two build lists directly.
+- Keep committed reloads safe from older network checks and deferred searches. Mark incomplete release comparisons and reject polling delays that would overflow Node timers.
+- Fit pages to the formatted Discord message, including source links. Keep every retained match reachable and limit context selections to the visible page.
+- Reject a reload if a required generated index is missing or empty, even when hand-written entries still load. Ask members to retry if the underlying data changed during answer generation.
+
+### Maintenance and privacy
+
+- Align CI and the supported runtime with Node.js 26.15.1 LTS. Use the built-in environment parser, Discord.js 14.29.0 and compatible locked dependencies. Disable install hooks in CI and deployments.
+- Check staged files for private runtime data. Reject populated player templates during snapshot synchronization. Reuse the tested Paper startup, export and shutdown checks during refresh.
+- Limit audit fields for AI requests, remove embedded source URLs from local model evidence and enforce the response byte cap while streaming.
+
 ## 2026-10-11
 
 ### Paper stable tracking

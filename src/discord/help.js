@@ -1,4 +1,5 @@
 import { isAiEnabled } from "../aiLoader.js";
+import { COMPARISON_PAPER_VERSION, ZRIPS_PAPER_VERSION } from "../paperPolicy.js";
 import {
   MATERIAL_MAX_RESULT_LIMIT,
   MAX_RESULT_LIMIT,
@@ -62,8 +63,8 @@ export function formatHelpMessage(config, member, context, commandName) {
   lines.push(`- \`${prefix} files\` privately lists safe filenames already present in the cache`);
   lines.push(`- \`${prefix} files profile:config\` narrows that list to one fixed cache profile`);
   lines.push(`- \`${prefix} categories\` privately lists cache profiles and aggregate counts`);
-  lines.push(`- \`${prefix} latest\` shows versions for this plugin and CMILib`);
-  lines.push(`- \`${prefix} latest public:true\` publicly shows the latest known plugin, CMILib, and the tracked stable Paper release`);
+  lines.push(`- \`${prefix} latest\` compares this plugin and CMILib, recommends stable Paper ${ZRIPS_PAPER_VERSION} for Zrips and shows ${COMPARISON_PAPER_VERSION} separately when available`);
+  lines.push(`- \`${prefix} latest public:true\` shares a compact version list with exact Paper JAR links when available`);
   lines.push(`- \`${prefix} latest scope:all\` shows every tracked resource and CMI companion`);
   lines.push(`- \`${prefix} latest changes:true\` privately shows what changed in pending updates`);
   if (aiEnabled && canUseAi) {

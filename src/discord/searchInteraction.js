@@ -10,7 +10,7 @@ import {
 import { resolveFileFilter, sanitizeForDisplay, validateQuery } from "../security.js";
 import { buildPinnedSourceUrl } from "../sourceLinks.js";
 import { findRelatedEntries, makeDisplayContext } from "../yamlIndex.js";
-import { NO_MENTIONS, PRIMARY_COMMAND_NAME } from "./constants.js";
+import { DATA_CHANGED, NO_MENTIONS, PRIMARY_COMMAND_NAME } from "./constants.js";
 import { isSafeIndexedRelativePath } from "./browse.js";
 import {
   formatCommandUnavailableMessage,
@@ -133,6 +133,8 @@ export async function handleSearchInteraction({
     return;
   }
 
+  const cacheGeneration = searchCache.getGeneration?.() ?? 0;
+  const dataChanged = () => (searchCache.getGeneration?.() ?? 0) !== cacheGeneration;
   const allProfileEntries = searchCache.getEntries(context.plugin.id, canonicalSubcommand);
   const fileFilter = resolveFileFilter(fileInput, allProfileEntries, {
     profileLabel:
@@ -234,6 +236,8 @@ export async function handleSearchInteraction({
   }
 
   try {
+    // A reload during Discord deferral invalidates the filtered entries and the LRU.
+    if (dataChanged()) return interaction.editReply(DATA_CHANGED);
     const entries = fileFilter.filteredEntries;
     const synonyms = config.search.synonymsByPlugin?.[context.plugin.id] ?? {};
     const searchStartedAt = performance.now();
@@ -303,6 +307,7 @@ export async function handleSearchInteraction({
       const suggestionText = suggestions.length
         ? `\nDid you mean: ${suggestions.map((suggestion) => `\`${sanitizeForDisplay(suggestion)}\``).join(", ")}?`
         : "";
+      if (dataChanged()) return interaction.editReply(DATA_CHANGED);
       await interaction.editReply({
         content: `No ${profile.entryLabel ?? "entries"} matched \`${sanitizeForDisplay(keyword)}\` in the \`${context.plugin.label}\` \`${canonicalSubcommand}\` profile${fileFilter.normalizedFilter ? ` with file filter \`${sanitizeForDisplay(fileFilter.normalizedFilter)}\`` : ""}.${suggestionText}`,
         allowedMentions: NO_MENTIONS,
@@ -380,9 +385,11 @@ export async function handleSearchInteraction({
         { config, plugin: context.plugin, runtimeInfo },
       );
       const service = await resolveAiService();
+      if (dataChanged()) return interaction.editReply(DATA_CHANGED);
       const result = service
         ? await service.answer({ question: keyword, evidence, operation: "summary" })
         : createFallbackGroundedAnswer(evidence, "disabled");
+      if (dataChanged()) return interaction.editReply(DATA_CHANGED);
       aiSummary = result.generated
         ? result.answer
         : "";
@@ -396,13 +403,13 @@ export async function handleSearchInteraction({
     };
     const hasExpandableResults = pagination?.hasExpandableResults?.(visibleResults) ?? false;
     const responsePayload =
-      pagination && (visibleResults.length > limit || hasExpandableResults)
+      pagination && (visibleResults.length > 1 || hasExpandableResults)
         ? pagination.createSession({
             ownerId: interaction.user.id,
             guildId: interaction.guildId,
             channelId: interaction.channelId,
             pluginId: context.pluginId,
-            cacheGeneration: searchCache.getGeneration?.() ?? 0,
+            cacheGeneration,
             keyword,
             results: visibleResults,
             totalMentions,
@@ -448,7 +455,7 @@ export async function handleSearchInteraction({
       totalMentions,
       fileCount,
     });
-    await interaction.editReply(responsePayload);
+    await interaction.editReply(dataChanged() ? DATA_CHANGED : responsePayload);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     await logEvent(interaction, {
@@ -462,7 +469,7 @@ export async function handleSearchInteraction({
       detectedContext: context.pluginId,
     });
     await interaction.editReply({
-      content: `The bot hit an error while searching: ${message}`,
+      content: "The search could not be completed. Please try again.",
       allowedMentions: NO_MENTIONS,
     });
   }

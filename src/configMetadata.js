@@ -1,3 +1,5 @@
+import { ZRIPS_PAPER_VERSION } from "./paperPolicy.js";
+
 function variable(name, description, options = {}) {
   return {
     name,
@@ -581,11 +583,11 @@ const environmentSections = [
         type: "boolean",
         defaultValue: "true",
       }),
-      variable("VERSION_CHECK_INTERVAL_HOURS", "Hours between scheduled upstream checks.", {
+      variable("VERSION_CHECK_INTERVAL_HOURS", "Hours between scheduled upstream checks (1 to 596).", {
         type: "integer",
         defaultValue: "12",
       }),
-      variable("VERSION_CHECK_TIMEOUT_SECONDS", "Timeout for each upstream request.", {
+      variable("VERSION_CHECK_TIMEOUT_SECONDS", "Timeout for each upstream request in seconds (1 to 2147483).", {
         type: "integer",
         defaultValue: "8",
       }),
@@ -617,8 +619,8 @@ const environmentSections = [
           defaultValue: "300",
         },
       ),
-      variable("PAPER_VERSION", "Paper version line checked upstream.", { defaultValue: "26.3" }),
-      variable("PAPER_VERSION_CHANNELS", "Comma-separated accepted Paper release channels.", {
+      variable("PAPER_VERSION", "Required Paper line for the Zrips clean snapshot.", { defaultValue: ZRIPS_PAPER_VERSION }),
+      variable("PAPER_VERSION_CHANNELS", "Only STABLE is accepted for the Zrips clean snapshot.", {
         type: "csv",
         defaultValue: "STABLE",
       }),
@@ -648,7 +650,7 @@ const environmentSections = [
     title: "Admin data alerts",
     description: "Alerts are disabled unless DISCORD_ADMIN_ALERT_CHANNEL_ID is configured.",
     variables: [
-      variable("ADMIN_ALERT_INTERVAL_MINUTES", "Minutes between aggregate data-health checks.", {
+      variable("ADMIN_ALERT_INTERVAL_MINUTES", "Minutes between aggregate data-health checks (1 to 35791).", {
         type: "integer",
         defaultValue: "15",
       }),

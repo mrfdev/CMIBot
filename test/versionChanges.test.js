@@ -246,6 +246,20 @@ test("context-scoped changes do not fetch unrelated resources", async () => {
   assert.match(formatVersionChanges(report), /No tracked version changes are pending/);
 });
 
+test("missing and retained checks cannot claim the snapshot is current", async () => {
+  const service = createVersionChangesService(makeConfig(), { fetch: () => assert.fail("unexpected fetch") });
+  const snapshot = makeSnapshot();
+  snapshot.catalog.paper.build = 119;
+  snapshot.plugins.delete("cmi");
+  for (const stale of [false, true]) {
+    if (stale) snapshot.plugins.set("cmi", { version: "1.0.0", stale });
+    const report = await service.resolve(snapshot, { id: "cmi", label: "CMI" });
+    const message = formatVersionChanges(report);
+    assert.match(message, /comparison is incomplete/);
+    assert.doesNotMatch(message, /matches the latest|no tracked version changes are pending/i);
+  }
+});
+
 test("Paper version transitions compare builds within the new version", async () => {
   const snapshot = makeSnapshot();
   snapshot.catalog.paper.version = "26.1";
