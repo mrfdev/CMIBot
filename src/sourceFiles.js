@@ -55,11 +55,16 @@ export async function discoverSourceFiles(workspaceRoot, includeGlobs, excludeGl
     path.normalize(pattern),
     path.join(pattern, "**"),
   ]);
+  // Glob can report relative parents for literal directory prefixes and
+  // absolute parents for matches. Both belong to the supplied lookup root.
+  function relativeEntryPath(entry) {
+    return path.relative(root, path.resolve(root, entry.parentPath, entry.name));
+  }
   function isExcludedEntry(entry) {
     if (!entry || entry.isSymbolicLink()) {
       return true;
     }
-    const relativePath = path.relative(root, path.join(entry.parentPath, entry.name));
+    const relativePath = relativeEntryPath(entry);
     if (isExcludedSnapshotPath(entry.isDirectory() ? `${relativePath}/` : relativePath)) {
       return true;
     }
@@ -75,7 +80,7 @@ export async function discoverSourceFiles(workspaceRoot, includeGlobs, excludeGl
     if (!entry.isFile() || isExcludedEntry(entry)) {
       continue;
     }
-    const relativePath = path.relative(root, path.join(entry.parentPath, entry.name));
+    const relativePath = relativeEntryPath(entry);
     assertRelativePath(relativePath);
     if (await hasRealParentDirectories(root, relativePath, directories)) {
       files.add(relativePath);

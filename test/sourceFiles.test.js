@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -61,6 +62,18 @@ test("wildcards and explicit profile overrides cannot include private state or u
   const root = await makeWorkspace(t, ["Plugin/Settings/Alias.yml", ...excluded]);
   assert.deepEqual(await discoverSourceFiles(root, ["Plugin/**/*.yml"]), ["Plugin/Settings/Alias.yml"]);
   assert.deepEqual(await discoverSourceFiles(root, excluded), []);
+});
+
+test("a staging directory outside the lookup root does not hide valid locales", async (t) => {
+  const locale = "CMIPlugin/CMI/Translations/Locale_EN.yml";
+  const root = await makeWorkspace(t, [locale, `.deploy/staging/${locale}`]);
+  const moduleUrl = new URL("../src/sourceFiles.js", import.meta.url);
+  const result = execFileSync(process.execPath, ["--input-type=module", "--eval", `
+    import { discoverSourceFiles } from ${JSON.stringify(moduleUrl.href)};
+    const files = await discoverSourceFiles(process.argv[1], ["CMIPlugin/CMI/Translations/**/Locale_EN.yml"]);
+    console.log(JSON.stringify(files));
+  `, root], { cwd: path.join(root, ".deploy/staging"), encoding: "utf8" });
+  assert.deepEqual(JSON.parse(result), [locale]);
 });
 
 test("source discovery skips symlink files and directory paths, including explicit paths", async (t) => {
