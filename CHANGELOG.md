@@ -4,6 +4,7 @@ This file records material LookupBot changes by ship date. User-facing examples 
 
 ## 2026-12-29
 
+- Limit `/lookup config` keyword suggestions to the selected file. Across all lookup types, autocomplete skips keywords that search would reject.
 - Open `/lookup help` with working examples for the current plugin and your roles. A private menu keeps longer instructions, search options and admin tools in the same message.
 - Rank exact command names, permission nodes and materials ahead of mentions, including after pagination. Keep short terms in exact searches such as `/cmi gm`.
 - Offer spelling suggestions when a search has no matching text. A mistyped placeholder such as `%cmi_user_balnace%` now suggests `%cmi_user_balance%` instead of listing unrelated placeholders.

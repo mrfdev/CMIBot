@@ -205,6 +205,46 @@ test("autocomplete offers bounded safe index metadata without inspecting entry v
   assert.ok(keywordChoices.every((choice) => choice.name.length <= 100 && choice.value.length <= 100));
 });
 
+test("autocomplete validates complete keyword choices before ranking, including allowlisted and special tokens", () => {
+  const entries = ["a", "tp", "the", "of", "a.b", "%x%", "[q]", "{z}", "---", "a@", "Extraordinary", "Valid"]
+    .map((key) => ({ relativePath: "CMIPlugin/data/commands.log", key }));
+  const index = buildAutocompleteIndex(entries, {
+    allowedRoots: ["CMIPlugin"],
+    security: {
+      queryMinLength: 3,
+      queryMaxLength: 10,
+      queryBlocklist: ["of", "the", "tp", "x"],
+      queryAllowlist: ["tp"],
+    },
+  });
+  const values = selectAutocompleteChoices(index, "keyword", "").map(({ value }) => value);
+  assert.deepEqual(values.sort(), ["%x%", "Valid", "[q]", "tp", "{z}"].sort());
+  assert.deepEqual(selectAutocompleteChoices(index, "keyword", "t", { limit: 1 }), [{ name: "tp", value: "tp" }]);
+});
+
+test("autocomplete follows indexed file matching and only offers usable file names", () => {
+  const entries = [
+    ["CMIPlugin/Settings/Chat.yml", "ChatColor"],
+    ["CMIPlugin/Settings/Other.yml", "OtherColor"],
+    ["CMILibPlugin/Chat.yml", "SharedColor"],
+    ["CMIPlugin/Settings/Extra (copy).yml", "ExtraColor"],
+    ["CMIPlugin/private/token.yml", "SecretColor"],
+    ["JobsPlugin/Chat.yml", "JobsColor"],
+  ].map(([relativePath, key]) => ({ relativePath, key }));
+  const options = { allowedRoots: ["CMIPlugin", "CMILibPlugin"] };
+  const choices = (fileFilter) => selectAutocompleteChoices(
+    buildAutocompleteIndex(entries, { ...options, fileFilter }), "keyword", "color",
+  ).map(({ value }) => value).sort();
+  assert.deepEqual(choices("chat.YML"), ["ChatColor", "Color", "SharedColor"]);
+  assert.deepEqual(choices("./Settings\\Chat.yml"), ["ChatColor", "Color"]);
+  for (const invalid of ["../Chat.yml", "JobsPlugin/Chat.yml", "missing.yml", "token.yml", " ", "Chat"]) {
+    assert.deepEqual(choices(invalid), [], invalid);
+  }
+  const files = selectAutocompleteChoices(buildAutocompleteIndex(entries, options), "file", "");
+  assert.equal(files.length, 3);
+  assert.ok(files.every(({ value }) => /\/(Other|Chat)\.yml$/.test(value)));
+});
+
 test("indexed-file browsing allows only cached plugin-relative non-sensitive paths", () => {
   const allowedRoots = ["CMIPlugin", "CMILibPlugin"];
   assert.equal(isSafeIndexedRelativePath("CMIPlugin/CMI/config.yml", allowedRoots), true);

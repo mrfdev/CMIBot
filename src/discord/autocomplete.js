@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveFileFilter, validateQuery } from "../security.js";
 import { isSafeIndexedRelativePath, listSafeIndexedFiles } from "./browse.js";
 
 export const AUTOCOMPLETE_CHOICE_LIMIT = 25;
@@ -6,11 +7,11 @@ const DISCORD_CHOICE_TEXT_LIMIT = 100;
 const MAX_KEYWORD_CANDIDATES = 20_000;
 const UNSAFE_CHOICE_PATTERN = /[`@\u0000-\u001f\u007f]/;
 
-function normalizeChoiceText(value, maximumLength = DISCORD_CHOICE_TEXT_LIMIT) {
+function normalizeChoiceText(value) {
   const normalized = String(value ?? "").replace(/\s+/g, " ").trim();
   if (
     !normalized ||
-    normalized.length > maximumLength ||
+    normalized.length > DISCORD_CHOICE_TEXT_LIMIT ||
     UNSAFE_CHOICE_PATTERN.test(normalized)
   ) {
     return "";
@@ -33,11 +34,11 @@ function splitIdentifierWords(value) {
     .match(/[a-z0-9]+/gi) ?? [];
 }
 
-function collectKeywordCandidates(entries, maximumLength) {
+function collectKeywordCandidates(entries, security) {
   const candidates = new Map();
 
   function addCandidate(rawValue, priority) {
-    const value = normalizeChoiceText(rawValue, maximumLength);
+    const value = normalizeChoiceText(rawValue);
     if (!value) {
       return;
     }
@@ -49,7 +50,7 @@ function collectKeywordCandidates(entries, maximumLength) {
       current.priority = Math.max(current.priority, priority);
       return;
     }
-    if (candidates.size >= MAX_KEYWORD_CANDIDATES) {
+    if (candidates.size >= MAX_KEYWORD_CANDIDATES || !validateQuery(value, security).ok) {
       return;
     }
 
@@ -90,7 +91,7 @@ function collectFileCandidates(entries, allowedRoots) {
 
   return listing.files.flatMap((file) => {
     const value = normalizeChoiceText(file);
-    if (!value) {
+    if (!value || !resolveFileFilter(value, [{ relativePath: file }]).ok) {
       return [];
     }
     const baseName = path.posix.basename(value);
@@ -139,18 +140,23 @@ function compareRankedCandidates(left, right) {
 
 export function buildAutocompleteIndex(entries, {
   allowedRoots = [],
+  security = {},
   maximumKeywordLength = DISCORD_CHOICE_TEXT_LIMIT,
+  fileFilter = "",
 } = {}) {
-  const safeKeywordLength = Math.max(
-    1,
-    Math.min(DISCORD_CHOICE_TEXT_LIMIT, Number(maximumKeywordLength) || DISCORD_CHOICE_TEXT_LIMIT),
-  );
+  const queryRules = {
+    queryMinLength: security.queryMinLength ?? 2,
+    queryMaxLength: Math.min(maximumKeywordLength, security.queryMaxLength ?? DISCORD_CHOICE_TEXT_LIMIT),
+    queryAllowlist: security.queryAllowlist ?? [],
+    queryBlocklist: security.queryBlocklist ?? [],
+  };
   const safeEntries = (entries ?? []).filter((entry) =>
-    isSafeIndexedRelativePath(entry?.relativePath, allowedRoots, { allowIndexedLogs: true }),
+    isSafeIndexedRelativePath(entry?.relativePath, allowedRoots, { allowIndexedLogs: !fileFilter }),
   );
+  const scoped = resolveFileFilter(fileFilter, safeEntries);
   return {
-    keyword: collectKeywordCandidates(safeEntries, safeKeywordLength),
-    file: collectFileCandidates(entries, allowedRoots),
+    keyword: scoped.ok ? collectKeywordCandidates(scoped.filteredEntries, queryRules) : [],
+    file: fileFilter ? [] : collectFileCandidates(safeEntries, allowedRoots),
   };
 }
 

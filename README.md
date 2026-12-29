@@ -110,7 +110,7 @@ Support members can browse search examples, options, files, stats and versions. 
 - Related references render one per line. If a search-result response reaches Discord's message limit, the formatter retains complete lines only, closes an open code fence, and never emits a partial source-link URL.
 - `summary:true` makes the complete lookup private and requests a local evidence-grounded summary for the configured AI role. Ordinary searches never invoke AI or change their deterministic ranking.
 - Configured aliases are expanded automatically only inside the active plugin context. Direct matches for the original term remain first.
-- Discord suggests up to 25 context-specific values while `keyword:` or the config `file:` option is focused. Suggestions are derived only from safe cached key metadata for the active plugin profile.
+- Discord suggests up to 25 choices from the active plugin’s indexed metadata. Each keyword passes the same validation as a submitted search. For example, select `file:Chat.yml` in CMI before typing a keyword to see only suggestions from that file. An invalid or unmatched file gives no keyword suggestions. Clear the file option to search the whole profile again.
 
 ### Examples
 
@@ -291,7 +291,7 @@ Keep new Discord presentation or routing behavior in the matching focused module
 
 When a valid lookup has no useful result, Discord and the local lookup command can offer up to three conservative “Did you mean?” alternatives. Suggestions are calculated locally from keys and YAML key paths in the already-selected plugin, profile, and optional file filter. They never use source filenames, arbitrary values, external AI, or data outside that search scope, and they do not automatically run another search.
 
-Discord autocomplete uses a separate, generation-aware metadata index. It proposes only keys, YAML paths, known tokens, and safe plugin-relative config filenames from the active channel context. It never reads entry values or comments, records partial text in audit logs, or returns choices to a member, channel, or guild that fails the normal lookup access checks.
+Discord autocomplete caches each profile’s metadata index and the latest file selection separately. A cache reload invalidates both. Matching follows the same filename and relative path rules as a config search. If several files share a name, choose the full path to narrow the suggestions to one file. Autocomplete never reads entry values or comments, records partial text in audit logs, or returns choices to a member, channel, or guild that fails the normal lookup access checks.
 
 ## Version Checks
 

@@ -669,6 +669,69 @@ test("authorized autocomplete is context-aware, generation-cached, and unaudited
   }
 });
 
+test("config keyword autocomplete follows the selected file, query policy, plugin and cache reloads", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-file-autocomplete-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  const config = makeConfig(workspaceRoot);
+  Object.assign(config.security, {
+    queryMinLength: 3, queryMaxLength: 32, queryAllowlist: ["tp"], queryBlocklist: ["the"],
+  });
+  config.discord.allowedChannelIds.push("channel-2");
+  config.discord.pluginChannelIds.jobs = ["channel-2"];
+  for (const id of ["cmi", "jobs"]) {
+    config.plugins[id] = {
+      id, debugRoots: [id], profiles: { config: {} }, commandAvailability: { config: "ready" },
+    };
+  }
+  let generation = 1;
+  let loads = 0;
+  const handler = createTestInteractionHandler(config, {
+    getGeneration: () => generation,
+    getEntries(id, profile) {
+      loads += 1;
+      assert.equal(profile, "config");
+      return [
+        ...Array.from({ length: 30 }, (_, i) => ({ relativePath: `${id}/Other.yml`, key: `Other${i}` })),
+        ...["tp", "the", "x", `${id}chat${generation}`].map((key) => ({ relativePath: `${id}/Chat.yml`, key })),
+      ];
+    },
+  }, {});
+  async function complete(file, { focused = "", option = "keyword", channelId = "channel-1", roles = ["support-role"] } = {}) {
+    const responses = [];
+    await handler({
+      isAutocomplete: () => true,
+      commandName: "lookup",
+      guildId: "expected-guild",
+      channelId,
+      user: { id: "requester" },
+      member: { roles: { cache: roles.map((id) => ({ id })) } },
+      options: {
+        getSubcommand: () => "config",
+        getFocused: () => ({ name: option, value: focused }),
+        getString: (name) => name === "file" ? file : null,
+      },
+      respond: (choices) => responses.push(choices.map(({ value }) => value)),
+    });
+    assert.equal(responses.length, 1);
+    return responses[0];
+  }
+
+  assert.deepEqual(await complete("Chat.yml"), ["cmichat1", "tp"]);
+  assert.deepEqual(await complete("Chat.yml", { focused: "c" }), ["cmichat1"]);
+  assert.deepEqual(await complete("Chat.yml", { roles: ["admin-role"] }), []);
+  assert.equal(loads, 1);
+  assert.deepEqual(await complete("Chat.yml", { channelId: "channel-2" }), ["jobschat1", "tp"]);
+  assert.deepEqual(await complete("jobs/Chat.yml"), []);
+  assert.deepEqual(await complete("Missing.yml"), []);
+  assert.deepEqual(await complete("../Chat.yml"), []);
+  assert.equal((await complete("Other.yml")).length, 25);
+  assert.deepEqual(await complete("Other.yml", { option: "file", focused: "chat" }), ["cmi/Chat.yml"]);
+  assert.deepEqual(await complete(null, { focused: "chat" }), ["cmichat1"]);
+  assert.deepEqual(await complete("cmi/Chat.yml"), ["cmichat1", "tp"]);
+  generation += 1;
+  assert.deepEqual(await complete("cmi/Chat.yml"), ["cmichat2", "tp"]);
+});
+
 test("autocomplete fails closed before reading indexes for unauthorized members", async () => {
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-autocomplete-denied-"));
   const config = makeConfig(workspaceRoot);

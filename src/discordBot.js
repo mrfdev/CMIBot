@@ -97,28 +97,31 @@ export function createInteractionHandler(config, searchCache, versionService, de
   let reloadInProgress = false;
   let activeInteractiveRequests = 0;
 
-  function getAutocompleteIndex(context, profileName) {
+  function getAutocompleteIndex(context, profileName, fileFilter = "") {
     const generation = searchCache.getGeneration?.() ?? 0;
     if (generation !== autocompleteGeneration) {
       autocompleteIndexes.clear();
       autocompleteGeneration = generation;
     }
 
-    const cacheKey = `${context.plugin.id}:${profileName}`;
-    let index = autocompleteIndexes.get(cacheKey);
-    if (!index) {
+    // Bound the cache to the full profile and its most recent file selection.
+    const cacheKey = `${context.plugin.id}:${profileName}:${fileFilter ? "file" : "all"}`;
+    const cached = autocompleteIndexes.get(cacheKey);
+    if (cached?.fileFilter !== fileFilter) {
       const entries = searchCache.getEntries(context.plugin.id, profileName);
       const allowedRoots = [
         ...(context.plugin.debugRoots ?? []),
         ...(config.sharedDebugRoots ?? []).flatMap((root) => root.directories ?? []),
       ];
-      index = buildAutocompleteIndex(entries, {
+      const index = buildAutocompleteIndex(entries, {
         allowedRoots,
-        maximumKeywordLength: config.security.queryMaxLength,
+        security: config.security,
+        fileFilter,
       });
-      autocompleteIndexes.set(cacheKey, index);
+      autocompleteIndexes.set(cacheKey, { fileFilter, index });
+      return index;
     }
-    return index;
+    return cached.index;
   }
 
   function getRelatedReferenceIndex(context) {
@@ -261,7 +264,10 @@ export function createInteractionHandler(config, searchCache, versionService, de
           context.plugin.profiles?.[canonicalSubcommand] &&
           getCommandAvailability(context.plugin, canonicalSubcommand) === "ready"
         ) {
-          const index = getAutocompleteIndex(context, canonicalSubcommand);
+          const fileFilter = canonicalSubcommand === "config" && optionName === "keyword"
+            ? interaction.options.getString?.("file") ?? ""
+            : "";
+          const index = getAutocompleteIndex(context, canonicalSubcommand, fileFilter);
           choices = selectAutocompleteChoices(index, optionName, focused.value);
         }
       }
