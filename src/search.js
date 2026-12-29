@@ -1,3 +1,4 @@
+import { getCommandLiterals } from "./relatedReferences.js";
 import { expandSearchQueries } from "./searchSynonyms.js";
 
 const BRACE_TOKEN_PATTERN = /^\{[^{}\s]+\}$/;
@@ -90,7 +91,12 @@ function boundedDamerauLevenshtein(left, right, maximumDistance) {
   return previous[right.length];
 }
 
-function collectSuggestionCandidates(entries) {
+function normalizeSuggestion(value, tokenPrefix) {
+  // Keep internal separators in explicit tokens so a missing underscore counts as an edit.
+  return tokenPrefix ? value.trim().slice(1, -1).toLowerCase() : compact(value);
+}
+
+function collectSuggestionCandidates(entries, tokenPrefix) {
   const candidates = new Map();
 
   function addCandidate(display, priority) {
@@ -103,7 +109,7 @@ function collectSuggestionCandidates(entries) {
       return;
     }
 
-    const normalized = compact(trimmed);
+    const normalized = normalizeSuggestion(trimmed, tokenPrefix);
     if (normalized.length < 4 || normalized.length > 64) {
       return;
     }
@@ -129,6 +135,12 @@ function collectSuggestionCandidates(entries) {
   }
 
   for (const entry of entries) {
+    if (tokenPrefix) {
+      if (entry.key?.startsWith(tokenPrefix) && isSpecialTokenQuery(entry.key)) {
+        addCandidate(entry.key, 3);
+      }
+      continue;
+    }
     addCandidate(entry.key, 3);
     addCandidate(entry.yamlPath, 2);
     const keyParts = new Set([
@@ -145,12 +157,12 @@ function collectSuggestionCandidates(entries) {
   return [...candidates.values()];
 }
 
-function collectSuggestionTargets(query) {
-  const rawTargets = [query, ...splitIdentifierWords(query)];
+function collectSuggestionTargets(query, tokenPrefix) {
+  const rawTargets = tokenPrefix ? [query] : [query, ...splitIdentifierWords(query)];
   const targets = [];
   const seen = new Set();
   for (const rawTarget of rawTargets) {
-    const normalized = compact(rawTarget);
+    const normalized = normalizeSuggestion(rawTarget, tokenPrefix);
     if (normalized.length < 4 || normalized.length > 64 || seen.has(normalized)) {
       continue;
     }
@@ -161,13 +173,14 @@ function collectSuggestionTargets(query) {
 }
 
 export function suggestSearchQueries(query, entries, { limit = 3 } = {}) {
-  const targets = collectSuggestionTargets(query);
+  const tokenPrefix = isSpecialTokenQuery(query) ? query.trim()[0] : "";
+  const targets = collectSuggestionTargets(query, tokenPrefix);
   if (!targets.length || !Array.isArray(entries) || !entries.length) {
     return [];
   }
 
   const ranked = [];
-  for (const candidate of collectSuggestionCandidates(entries)) {
+  for (const candidate of collectSuggestionCandidates(entries, tokenPrefix)) {
     let best = null;
     for (let targetIndex = 0; targetIndex < targets.length; targetIndex += 1) {
       const target = targets[targetIndex];
@@ -208,7 +221,10 @@ export function suggestSearchQueries(query, entries, { limit = 3 } = {}) {
   }
 
   const boundedLimit = Math.max(1, Math.min(5, Number(limit) || 3));
-  return ranked
+  // Long token prefixes can make unrelated suffixes appear deceptively close.
+  const nearest = tokenPrefix ? ranked.reduce((min, item) => Math.min(min, item.distance), Infinity) : null;
+  const suggestions = tokenPrefix ? ranked.filter((item) => item.distance === nearest) : ranked;
+  return suggestions
     .sort(
       (left, right) =>
         left.distanceRatio - right.distanceRatio ||
@@ -281,6 +297,21 @@ function diceCoefficient(left, right) {
   return (2 * overlap) / (left.length + right.length - 2);
 }
 
+function matchesCommandName(entry, normalizedQuery) {
+  if (!entry.key.startsWith("/")) {
+    const permission = entry.sourceType === "log" && entry.key.match(/^[\w-]+\.command\.([\w.-]+)$/i);
+    return Boolean(permission && normalize(permission[1]) === normalizedQuery);
+  }
+  const [root, subcommand] = getCommandLiterals(entry);
+  if (!root) {
+    return false;
+  }
+  if (!subcommand) {
+    return normalize(root) === normalizedQuery;
+  }
+  return normalize(subcommand) === normalizedQuery || normalize(`${root} ${subcommand}`) === normalizedQuery;
+}
+
 function scoreEntry(query, entry) {
   const normalizedQuery = normalize(query);
   const rawQuery = query.trim().toLowerCase();
@@ -301,7 +332,8 @@ function scoreEntry(query, entry) {
   score += countOccurrences(path, normalizedQuery) * 35;
   score += countOccurrences(comments, normalizedQuery) * 60;
 
-  if (rawQuery && entry.key.toLowerCase() === rawQuery) {
+  const rawKey = entry.key.toLowerCase();
+  if (rawQuery && rawKey === rawQuery) {
     score += 300;
   }
 
@@ -337,7 +369,26 @@ function scoreEntry(query, entry) {
     score -= 18;
   }
 
-  return score;
+  // A literal node like "limit.1" must beat "limit.$1" even though both normalize alike.
+  const literalCommand = rawQuery.startsWith("/") && rawKey.split(/\s+[(\[<{]/, 1)[0] === rawQuery;
+  const literalName = rawKey === rawQuery || entry.yamlPath.toLowerCase() === rawQuery || literalCommand;
+  const normalizedName = key === normalizedQuery || path === normalizedQuery || matchesCommandName(entry, normalizedQuery);
+  return { entry, score, namePriority: literalName ? 2 : normalizedName ? 1 : 0 };
+}
+
+// Keep direct matches ahead of synonyms, then exact names ahead of mentions.
+// Apply this before the result cap and again when grouping by source line.
+function compareMatchPriority(left, right) {
+  return (right.synonymPriority ?? 0) - (left.synonymPriority ?? 0) ||
+    (right.namePriority ?? 0) - (left.namePriority ?? 0);
+}
+
+function compareRankedMatches(left, right) {
+  return compareMatchPriority(left, right) ||
+    right.score - left.score ||
+    left.entry.relativePath.localeCompare(right.entry.relativePath) ||
+    left.entry.lineNumber - right.entry.lineNumber ||
+    left.entry.yamlPath.localeCompare(right.entry.yamlPath);
 }
 
 function matchesPhrase(entry, normalizedQuery, compactQuery) {
@@ -383,65 +434,39 @@ function getDirectSynonymPriority(entry, normalizedQuery) {
 function rankSingleQuery(query, entries, { mode = "exact" } = {}) {
   const normalizedQuery = normalize(query);
   const rawQuery = query.trim().toLowerCase();
-  const tokens = tokenize(query).filter((token) => token.length >= 3);
+  const tokens = tokenize(query);
   const compactQuery = compact(query);
   const isPhraseQuery = tokens.length > 1;
   const specialTokenQuery = isSpecialTokenQuery(query);
 
-  let candidatePool = entries;
+  // Similarity scores can rank real hits but must not turn a miss into results.
+  let candidatePool;
 
   if (specialTokenQuery) {
     const exactTokenMatches = entries.filter((entry) => entry.key.toLowerCase() === rawQuery);
-    if (exactTokenMatches.length) {
-      candidatePool = exactTokenMatches;
-    } else {
-      const tokenMatches = entries.filter((entry) => entry.searchText.includes(rawQuery));
-      candidatePool = tokenMatches.length ? tokenMatches : entries;
-    }
+    candidatePool = exactTokenMatches.length
+      ? exactTokenMatches
+      : entries.filter((entry) => entry.searchText.includes(rawQuery));
   } else if (mode === "broad") {
-    const broadMatches = entries.filter((entry) => {
-      if (entry.searchText.includes(normalizedQuery)) {
-        return true;
-      }
-
-      return tokens.some((token) => entry.searchText.includes(token));
-    });
-
-    candidatePool = broadMatches.length ? broadMatches : entries;
+    candidatePool = entries.filter((entry) =>
+      entry.searchText.includes(normalizedQuery) ||
+      tokens.some((token) => token.length >= 3 && entry.searchText.includes(token)),
+    );
   } else if (mode === "whole") {
-    const wholeMatches = entries.filter((entry) => matchesWholeEntry(entry, normalizedQuery));
-    if (wholeMatches.length) {
-      candidatePool = wholeMatches;
-    } else {
-      candidatePool = [];
-    }
+    candidatePool = entries.filter((entry) => matchesWholeEntry(entry, normalizedQuery));
   } else if (isPhraseQuery) {
     const phraseMatches = entries.filter((entry) => matchesPhrase(entry, normalizedQuery, compactQuery));
-    if (phraseMatches.length) {
-      candidatePool = phraseMatches;
-    } else {
-      const allTokenMatches = entries.filter((entry) => tokens.every((token) => entry.searchText.includes(token)));
-      candidatePool = allTokenMatches;
-    }
+    candidatePool = phraseMatches.length
+      ? phraseMatches
+      : entries.filter((entry) => tokens.every((token) => entry.searchText.includes(token)));
   } else {
-    const strongMatches = entries.filter((entry) => {
-      if (entry.searchText.includes(normalizedQuery)) {
-        return true;
-      }
-
-      return tokens.some((token) => entry.searchText.includes(token));
-    });
-
-    candidatePool = strongMatches.length ? strongMatches : entries;
+    candidatePool = entries.filter((entry) => entry.searchText.includes(normalizedQuery));
   }
 
   const rankedMatches = candidatePool
-    .map((entry) => ({
-      entry,
-      score: scoreEntry(query, entry),
-    }))
+    .map((entry) => scoreEntry(query, entry))
     .filter((item) => item.score > 0)
-    .sort((left, right) => right.score - left.score || left.entry.relativePath.localeCompare(right.entry.relativePath));
+    .sort(compareRankedMatches);
 
   return rankedMatches;
 }
@@ -468,32 +493,22 @@ export function lexicalSearchWithStats(query, entries, { limit = 20, mode = "exa
       if (priority <= 0) {
         continue;
       }
-      if (
-        !previous ||
-        priority > previous.priority ||
-        (priority === previous.priority && item.score > previous.score)
-      ) {
-        matchesByEntry.set(item.entry, { ...item, priority });
+      const candidate = { ...item, synonymPriority: priority };
+      if (!previous || compareRankedMatches(candidate, previous) < 0) {
+        matchesByEntry.set(item.entry, candidate);
       }
     }
   };
 
   const normalizedOriginalQuery = normalize(queryVariants[0]);
-  mergeMatches(firstMatches, (item) => getDirectSynonymPriority(item.entry, normalizedOriginalQuery));
+  mergeMatches(firstMatches, (item) =>
+    item.namePriority ? 3 : getDirectSynonymPriority(item.entry, normalizedOriginalQuery),
+  );
   for (const expandedQuery of queryVariants.slice(1)) {
     mergeMatches(rankSingleQuery(expandedQuery, entries, { mode }), () => 1);
   }
 
-  const rankedMatches = [...matchesByEntry.values()]
-    .sort(
-      (left, right) =>
-        right.priority - left.priority ||
-        right.score - left.score ||
-        left.entry.relativePath.localeCompare(right.entry.relativePath) ||
-        left.entry.lineNumber - right.entry.lineNumber ||
-        left.entry.yamlPath.localeCompare(right.entry.yamlPath),
-    )
-    .map(({ entry, score, priority }) => ({ entry, score, synonymPriority: priority }));
+  const rankedMatches = [...matchesByEntry.values()].sort(compareRankedMatches);
 
   return {
     matches: rankedMatches.slice(0, limit),
@@ -518,7 +533,7 @@ export function orderMatchesForDisplay(items) {
   }
 
   return [...items].sort((left, right) => {
-    const priorityDifference = (right.synonymPriority ?? 0) - (left.synonymPriority ?? 0);
+    const priorityDifference = compareMatchPriority(left, right);
     if (priorityDifference !== 0) {
       return priorityDifference;
     }

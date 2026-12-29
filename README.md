@@ -89,9 +89,11 @@ CMILib config and English locale files are shared with every plugin context.
 
 ### Search Options
 
-- `mode:exact` prefers a case-insensitive phrase match. If a phrase has no matches, the search also tries entries containing every query term.
+- Exact names appear before mentions. For example, `/lookup cmd money` puts `/cmi money` first and `/lookup material stone` puts `STONE` before `COBBLESTONE`.
+- `mode:exact` prefers a case-insensitive phrase match. If a phrase has no matches, the search also tries entries containing every query term, including short names like `gm` in `/cmi gm`.
 - `mode:whole` matches complete words or phrases, so `tho` does not match `thousand`.
 - `mode:broad` includes partial matches on individual terms. Use `mode:whole` for word boundaries.
+- A complete token such as `%cmi_user_balance%`, `{amount}` or `[playername]` matches its definition first, then literal uses if there is no definition. If neither exists, the bot can suggest a nearby token with the same delimiters. Suggestions stay within the current plugin, search category and file filter.
 - `limit:1-15` controls most result lists and defaults to `DEFAULT_RESULT_LIMIT`.
 - CMI `material` supports up to 25 results and defaults to 25.
 - `file:<name>` restricts config results to a valid indexed file in the active context.

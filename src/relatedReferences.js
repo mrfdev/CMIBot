@@ -167,7 +167,7 @@ function uniqueTokens(value, { excludeContentStops = false } = {}) {
   return output;
 }
 
-function getCommandLiterals(entry) {
+export function getCommandLiterals(entry) {
   const raw = String(entry?.key || entry?.yamlPath || "").trim();
   const literals = [];
   for (const rawPart of raw.split(/\s+/)) {

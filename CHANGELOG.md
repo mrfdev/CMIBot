@@ -2,6 +2,11 @@
 
 This file records material LookupBot changes by ship date. User-facing examples intentionally omit private identifiers, infrastructure details, credentials, and host-specific paths.
 
+## Unreleased
+
+- Rank exact command names, permission nodes and materials ahead of mentions, including after pagination. Keep short terms in exact searches such as `/cmi gm`.
+- Offer spelling suggestions when a search has no matching text. A mistyped placeholder such as `%cmi_user_balnace%` now suggests `%cmi_user_balance%` instead of listing unrelated placeholders.
+
 ## 2026-12-26
 
 ### Version checks and lookups
