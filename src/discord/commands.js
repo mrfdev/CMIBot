@@ -85,7 +85,7 @@ export function buildCommandTree(commandName, config) {
     .setName(commandName)
     .setDescription("Look up plugin config, locale, and indexed support data by keyword.")
     .addSubcommand((subcommand) =>
-      subcommand.setName("help").setDescription("Show available commands and usage notes for this channel context."),
+      subcommand.setName("help").setDescription("Privately browse examples and help for this channel’s plugin and your roles."),
     )
     .addSubcommand((subcommand) =>
       addCommonLookupOptions(

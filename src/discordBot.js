@@ -25,7 +25,7 @@ import {
   formatIndexedFilesMessage,
   listSafeIndexedFiles,
 } from "./discord/browse.js";
-import { formatHelpMessage } from "./discord/help.js";
+import { createHelpPayload, isHelpSelection, resolveHelpSelection } from "./discord/help.js";
 import { formatHealthMessage } from "./discord/health.js";
 import {
   formatAiStatusMessage,
@@ -152,10 +152,15 @@ export function createInteractionHandler(config, searchCache, versionService, de
   }
 
   function hasInteractiveAccess(interaction) {
+    const { guildId, allowedChannelIds, allowedRoleIds, adminRoleIds, aiRoleIds } = config.discord;
+    const roleIds = isHelpSelection(interaction)
+      ? allowedRoleIds.concat(adminRoleIds, aiRoleIds)
+      : allowedRoleIds;
     return (
-      interaction.guildId === config.discord.guildId &&
-      config.discord.allowedChannelIds.includes(interaction.channelId) &&
-      hasRole(interaction.member, { roleIds: config.discord.allowedRoleIds })
+      interaction.guildId === guildId &&
+      allowedChannelIds.includes(interaction.channelId) &&
+      Boolean(interaction.member) &&
+      hasRole(interaction.member, { roleIds })
     );
   }
 
@@ -328,6 +333,29 @@ export function createInteractionHandler(config, searchCache, versionService, de
       }
       try {
         await handleAutocompleteInteraction(interaction);
+      } finally {
+        release();
+      }
+      return;
+    }
+
+    if (isHelpSelection(interaction)) {
+      const release = await acquireInteractiveBudget(interaction, "component");
+      if (!release) {
+        return;
+      }
+      try {
+        const context = resolveChannelContext(interaction.channelId, config, testOverrides);
+        const payload = resolveHelpSelection(config, interaction, context);
+        if (payload) {
+          await interaction.update(payload);
+        } else {
+          await rejectInteractiveRequest(
+            interaction,
+            "component",
+            "This help menu is unavailable. Run `/lookup help` again.",
+          );
+        }
       } finally {
         release();
       }
@@ -712,9 +740,8 @@ export function createInteractionHandler(config, searchCache, versionService, de
         detectedContext: context.pluginId || "unknown",
       });
       await interaction.reply({
-        content: truncateDiscordMessage(formatHelpMessage(config, interaction.member, context, interaction.commandName)),
+        ...createHelpPayload(config, interaction.member, context),
         flags: MessageFlags.Ephemeral,
-        allowedMentions: NO_MENTIONS,
       });
       return;
     }
@@ -1302,7 +1329,11 @@ export function createInteractionHandler(config, searchCache, versionService, de
       return;
     }
 
-    if (pagination.isPaginationButton(interaction) || pagination.isContextSelect(interaction)) {
+    if (
+      isHelpSelection(interaction) ||
+      pagination.isPaginationButton(interaction) ||
+      pagination.isContextSelect(interaction)
+    ) {
       await handleInteraction(interaction);
       return;
     }

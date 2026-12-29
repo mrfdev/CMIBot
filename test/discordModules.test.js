@@ -20,7 +20,7 @@ import {
   resolveChannelContext,
 } from "../src/discord/context.js";
 import { formatBytes, formatDuration } from "../src/discord/debug.js";
-import { formatHelpMessage } from "../src/discord/help.js";
+import { createHelpPayload, formatHelpMessage } from "../src/discord/help.js";
 import { createResultPagination } from "../src/discord/pagination.js";
 import {
   enforceDiscordMessageBatch,
@@ -298,7 +298,7 @@ test("role and command availability checks remain ID based", () => {
   assert.equal(getCommandAvailability(makePlugin(), "unknown"), "unsupported");
 });
 
-test("help formatting stays context aware after extraction", () => {
+test("quick start keeps examples visible and puts command details in the relevant help topics", () => {
   const config = makeConfig();
   const context = resolveChannelContext("cmi-channel", config, new Map());
   const member = {
@@ -307,15 +307,22 @@ test("help formatting stays context aware after extraction", () => {
     },
   };
 
-  const message = formatHelpMessage(config, member, context, "lookup");
-  assert.match(message, /Current context: `CMI`/);
-  assert.match(message, /`\/lookup language\|lang <keyword>`/);
-  assert.match(message, /`limit: 1-15`/);
-  assert.match(message, /summary: true\|false.*disabled/i);
-  assert.match(message, /latest changes:true/);
-  assert.match(message, /stable Paper 26\.3 for Zrips.*26\.4\.1 separately/);
-  assert.match(message, /related: true\|false.*matching references across supported profiles/i);
-  assert.match(message, /cmd balance related:true/);
+  const topic = (name) => createHelpPayload(config, member, context, name).content;
+  assert.equal(formatHelpMessage(config, member, context, "lookup"), topic("start"));
+  assert.match(topic("start"), /CMI · Quick start/);
+  assert.match(topic("start"), /cmd keyword:balance related:true/);
+  assert.doesNotMatch(topic("start"), /latest|mode:|\/lookup reload/);
+  assert.match(topic("search"), /`lang`.*`language`/);
+  assert.match(topic("options"), /limit:.*1–15, default 3/);
+  assert.match(topic("options"), /Materials.*1–25.*default to 25/);
+  assert.match(topic("options"), /related:true.*matching references across supported profiles/i);
+  assert.doesNotMatch(topic("options"), /summary:true/);
+  assert.match(topic("versions"), /latest changes:true/);
+  assert.match(topic("versions"), /stable Paper 26\.3.*26\.4\.1.*separately/);
+
+  context.plugin.commandAvailability.material = "coming_soon";
+  assert.doesNotMatch(topic("search"), /\/lookup material/);
+  assert.doesNotMatch(topic("options"), /Materials/);
 });
 
 test("result formatting keeps internal metadata out of public headings", () => {

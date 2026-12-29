@@ -7,10 +7,9 @@ import { fileURLToPath } from "node:url";
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("current documentation covers the shipped August feature set without private values", async () => {
-  const [readme, changelog, discordHelp] = await Promise.all([
+  const [readme, changelog] = await Promise.all([
     fs.readFile(path.join(repositoryRoot, "README.md"), "utf8"),
     fs.readFile(path.join(repositoryRoot, "CHANGELOG.md"), "utf8"),
-    fs.readFile(path.join(repositoryRoot, "src", "discord", "help.js"), "utf8"),
   ]);
 
   for (const pattern of [
@@ -45,7 +44,8 @@ test("current documentation covers the shipped August feature set without privat
   assert.match(readme, /never accept it as a command-line argument/i);
   assert.match(readme, /loopback.*Ollama/i);
   assert.match(readme, /never falls through to an internet provider/i);
-  assert.match(discordHelp, /related: true\|false.*matching references across supported profiles/i);
+  assert.match(readme, /\/lookup help.*private.*examples/i);
+  assert.match(readme, /related:true.*cross-references/i);
 
   const publicDocumentation = `${readme}\n${changelog}`;
   assert.doesNotMatch(publicDocumentation, /\b\d{17,20}\b/);

@@ -46,11 +46,15 @@ See [CHANGELOG.md](CHANGELOG.md) for dated summaries of shipped changes.
 | TradeMe | config, language, generated placeholder, generated command, generated permission |
 | BottledExp | config, language, generated command, generated permission |
 
-All contexts also support `help`, `stats`, `langstats`, `files`, `categories`, `latest`, and private `ask`. The global `ai-status`, `health`, `debug`, and `reload` commands are admin-only. Unsupported search features are hidden from the context-specific available list and are reported clearly if called directly.
+All contexts also support `help`, `stats`, `langstats`, `files`, `categories`, `latest`, and private `ask`. The global `ai-status`, `health`, `alerts-test`, `debug`, and `reload` commands are admin-only. Unsupported search features are hidden from help and are reported clearly if called directly.
 
 CMILib config and English locale files are shared with every plugin context.
 
 ## Commands
+
+Run `/lookup help` for a private quick start with examples for the current plugin and your roles. Use the menu to switch topics in the same message. Choosing a topic only shows instructions. Running a search posts results in the channel by default.
+
+Support members can browse search examples, options, files, stats and versions. Members with the AI role can view private answer examples, and admins get a separate tools section. If the channel switches plugins, run `/lookup help` again.
 
 ```text
 /lookup help
@@ -114,7 +118,7 @@ CMILib config and English locale files are shared with every plugin context.
 /lookup config dynmap
 /lookup config chat file:Chat.yml
 /lookup config coal file:miner.yml
-/lookup config "mini message" mode:whole
+/lookup config "teleport request" mode:whole
 /lookup language "was fireballed by"
 /lookup placeholder balance
 /lookup material shulker
