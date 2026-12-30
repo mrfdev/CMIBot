@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyVaultHooks, verifyVaultJar, withCmiEconomy } from "./cmi-vault.mjs";
 import {
   assertJavaFeature,
   javaProcessEnvironment,
@@ -22,7 +23,12 @@ function stripAnsi(value) {
   return value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");
 }
 
-export async function runPaperSmoke({
+export async function runPaperSmoke(options) {
+  const vaultJar = await verifyVaultJar(options.serverDirectory, options.compatibility);
+  return withCmiEconomy(options.serverDirectory, () => launchPaper(options, vaultJar));
+}
+
+async function launchPaper({
   serverDirectory,
   javaBinary,
   compatibility,
@@ -34,7 +40,7 @@ export async function runPaperSmoke({
   settleDelayMs = 2_000,
   spawnProcess = spawn,
   writeOutput = (text) => process.stdout.write(text),
-}) {
+}, vaultJar) {
   const output = [];
   let outputTail = "";
   let ready = false;
@@ -58,6 +64,7 @@ export async function runPaperSmoke({
       "-jar",
       compatibility.paperJar,
       "--nogui",
+      "--add-plugin", vaultJar,
     ],
     { cwd: serverDirectory, stdio: ["pipe", "pipe", "pipe"], env: javaProcessEnvironment() },
   );
@@ -113,7 +120,7 @@ export async function runPaperSmoke({
       return;
     }
     exportRequested = true;
-    child.stdin.write("lookupexport\n");
+    child.stdin.write("vault-info\nlookupexport\n");
     exporterTimer = schedule(() => {
       fail(`Runtime metadata export did not complete within ${exporterTimeoutMs / 1000} seconds.`);
     }, exporterTimeoutMs);
@@ -150,6 +157,7 @@ export async function runPaperSmoke({
   if (!ready) throw new Error("Paper stopped before reaching its ready state.");
   if (!exportCompleted) throw new Error("Paper stopped before runtime metadata export completed.");
   if (exitCode !== 0) throw new Error(`Paper exited with code ${exitCode ?? "unknown"}.`);
+  verifyVaultHooks(cleanOutput);
   const lines = cleanOutput.split(/\r?\n/);
   return {
     warningCount: lines.filter((line) => /\bWARN\b/.test(line)).length,

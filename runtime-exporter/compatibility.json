@@ -9,6 +9,8 @@
   "paperJar": "Paper-26.3.jar",
   "paperScriptCommit": "f600625aa67e0702e0c8e907852c6c4397825299",
   "paperScriptSourceSha256": "572131b124b7561e43f7fbed32e45156ec35f97224819bb9ccf7872aa5a37720",
+  "cmiVaultJar": "Vault-1.7.4.jar",
+  "cmiVaultSha256": "e31f192d330d86584afd53eedc99765d2232eab8c7a250ecace4cf7185bfc463",
   "javaTarget": 25,
   "javaTestTarget": 27
 }

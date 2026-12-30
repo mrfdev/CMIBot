@@ -9,6 +9,7 @@ import { comparePluginRelease, PLACEHOLDER_DEV } from "../src/versionComparison.
 import { createVersionService } from "../src/versionCatalog.js";
 import { describeFailure, upstreamFailureCode, UpstreamHttpError } from "../src/upstreamResilience.js";
 import { readBoundedResponseBytes, readBoundedResponseJson } from "../src/upstreamResponse.js";
+import { verifyVaultHooks } from "./cmi-vault.mjs";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
 import { readRuntimeCompatibility, runtimeServerPaths } from "./runtime-compatibility.mjs";
 import { readPluginMetadata } from "./version-catalog.mjs";
@@ -332,19 +333,8 @@ export function verifyStartup(log, plugins) {
   const ready = log.indexOf("Done (");
   const exported = log.indexOf("[LookupRuntimeExporter] LOOKUP_EXPORT_COMPLETE");
   if (ready < 0 || exported < ready || stopped < exported) throw new Error("Incomplete plugin startup or export.");
-  // The unconfigured reference server deliberately has no Vault economy provider.
-  const jobsBaseline = new Set([
-    "[Jobs] ==================== Jobs ====================",
-    "[Jobs] Vault is required by this plugin for economy support!",
-    "[Jobs] Please install them first!",
-    "[Jobs] You can find the latest versions here:",
-    "[Jobs] https://www.spigotmc.org/resources/34315/",
-    "[Jobs] ==============================================",
-  ]);
-  for (const entry of log.split(/\r?\n/)) {
-    const error = entry.match(/\b(?:ERROR|SEVERE|FATAL)\]: (.*)$/);
-    if (error && !jobsBaseline.has(error[1].trim())) throw new Error("Unexpected Paper error in the local server log.");
-  }
+  if (/\b(?:ERROR|SEVERE|FATAL)\]:/.test(log)) throw new Error("Unexpected Paper error in the local server log.");
+  verifyVaultHooks(log);
   const startup = log.slice(0, ready).split(/\r?\n/);
   for (const { pluginName, version } of plugins) {
     const line = `[${pluginName}] Enabling ${pluginName} v${version}`;

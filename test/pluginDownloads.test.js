@@ -268,7 +268,15 @@ test("PlaceholderAPI uses the verified Jenkins build, including a final after DE
   await assert.rejects(verifyDownloads(root, plan, request("unexpected")), /official artifact/);
 });
 
-const startup = "[CMI] Enabling CMI v9.8.12.4\nDone (1.0s)!\n[LookupRuntimeExporter] LOOKUP_EXPORT_COMPLETE entries=23 warnings=0\nStopping server\n";
+const startup = "[CMI] Enabling CMI v9.8.12.4\nDone (1.0s)!\n" +
+  "[Vault] Economy: CMIEconomy [CMIEconomy]\n[Vault] Permission: LuckPerms [LuckPerms, SuperPerms]\n" +
+  "[LookupRuntimeExporter] LOOKUP_EXPORT_COMPLETE entries=23 warnings=0\nStopping server\n";
+
+test("daily validation rejects the old missing-Vault exception and missing providers", () => {
+  assert.throws(() => verifyStartup("[00:00:00 ERROR]: [Jobs] Vault is required by this plugin for economy support!\n" + startup, []), /error/i);
+  assert.throws(() => verifyStartup(startup.replace("Permission: LuckPerms", "Permission: SuperPerms"), []), /Vault/);
+  assert.throws(() => verifyStartup(startup.replace("Economy: CMIEconomy", "Economy: None"), []), /Vault/);
+});
 test("promotion only follows all checks on the disposable copy and keeps the original JAR for rollback", async (t) => {
   const { root, template, clone, jar, scan, downloads, catalog } = await fixture(t);
   await jar("CMI-9.8.12.4.jar", "9.8.12.4");

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyVaultJar } from "./cmi-vault.mjs";
 import {
   assertJavaFeature,
   expectedPaperApiJarName,
@@ -93,6 +94,7 @@ export async function verifyServer(serverDirectory, compatibility, { requireApi 
   assertEqual(String(state.current_jar), compatibility.paperJar, "Installed Paper jar name");
 
   const actualSha256 = await sha256File(jarPath);
+  await verifyVaultJar(serverDirectory, compatibility);
   assertEqual(actualSha256, String(state.current_sha256), "Installed Paper SHA-256");
   assertEqual(actualSha256, String(state.expected_sha256), "Expected Paper SHA-256");
   assertEqual(

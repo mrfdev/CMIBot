@@ -217,7 +217,7 @@ servers/
    `- companions/
 ```
 
-`servers/` is ignored by Git. Never start or generate runtime state in `_template-Paper-26.3` directly. It is a reusable source containing Paper and the plugin jars, with optional cached libraries. Non-Paper companion artifacts belong in the template's `companions/` directory, which the refresh copies into the disposable server without loading those jars as plugins. Tooling derives both server directories from `runtime-exporter/compatibility.json`, so an older minor-version setup can remain untouched for rollback.
+`servers/` is ignored by Git. Never start or generate runtime state in `_template-Paper-26.3` directly. It is a reusable source containing Paper and the plugin jars, with optional cached libraries. Store companions in the template's `companions/` directory. Only the verified CMI-Vault JAR runs on the disposable server. Tooling derives both server directories from `runtime-exporter/compatibility.json`, so an older minor-version setup can remain untouched for rollback.
 
 Run `npm run refresh:data -- --daily` on the operator Mac for the [daily refresh](docs/daily-plugin-refresh.md). It checks official public releases of LuckPerms Bukkit, Residence and PlaceholderAPI, and scans `~/Downloads` for newer JARs of supported installed plugins. It verifies candidates, tests them on disposable stable Paper 26.3, and archives the previous template plugins before promotion. An unchanged snapshot younger than 18 hours skips regeneration.
 
@@ -234,12 +234,12 @@ npm run refresh:data
 The refresh script performs these steps:
 
 1. Moves the existing `servers/Paper-26.3` to a temporary backup.
-2. Clones `_template-Paper-26.3` into a new disposable working server, including its non-loaded `companions/` inventory.
+2. Clones `_template-Paper-26.3` into a new disposable working server, including its `companions/` inventory.
 3. Removes generated plugin, world, log, and Paper config state from the clone only.
 4. Runs Paperclip's documented patch-only mode in the clone so the exact pinned Paper API and runtime libraries are present without starting the template.
 5. Builds `LookupRuntimeExporter` with JDK 25 against the API coordinate in `runtime-exporter/compatibility.json`, verifies Java 25 class bytecode, and places the jar in the disposable clone only.
-6. Starts the disposable Paper server on Oracle JDK 27 with a 2 GB heap ceiling. Both refresh and smoke runs require the configured exporter to enable and the server to reach its ready state.
-7. Runs the exporter after every plugin is initialized, waits for its explicit completion marker, then sends a clean `stop` and requires a successful shutdown.
+6. Temporarily enables CMI economy and starts the disposable Paper server on Oracle JDK 27 with a 2 GB heap ceiling. Paper loads the pinned CMI-Vault companion using `--add-plugin`.
+7. Once Paper is ready, runs `vault-info` and `lookupexport`, waits for export completion, then stops the server. Both refresh and smoke runs require CMI economy and LuckPerms permissions through Vault. The runner restores `Economy.Enabled` before copying any files. The fresh-install default is `false`.
 8. Verifies every core config and English locale exists, then copies only reviewed YAML configuration and language files into the plugin directories.
 9. Regenerates supplemental command, permission, and placeholder indexes from runtime metadata, with each jar's `plugin.yml` as a fallback for root commands and declared permissions.
 10. Writes `data/versions.json` from Paper state and every jar's `plugin.yml` metadata. The internal exporter is excluded from this catalog.
@@ -339,7 +339,9 @@ After an outage, matching last-known versions keep their exact links across rest
 
 The all-resources response is grouped for readability: the first private message lists the main Zrips plugins, and the second lists CMI companion resources followed by Paper and other third-party resources.
 
-The CMI companion section always tracks CMI-API, CMI-Bungee, CMI-Velocity, CMI-Vault, and CMI-E-Injector through their official GitHub or Zrips sources. Their local jars are stored in the ignored `servers/_template-Paper-26.3/companions/` directory and copied to `servers/Paper-26.3/companions/` during a refresh. They are inventoried for version comparisons but are never placed in Paper's `plugins/` directory or started by the clean server.
+The CMI companion section tracks CMI-API, CMI-Bungee, CMI-Velocity, CMI-Vault and CMI-E-Injector through their official GitHub or Zrips sources. The refresh copies the JARs from `servers/_template-Paper-26.3/companions/` to `servers/Paper-26.3/companions/`. Keep them out of `plugins/`. The API, proxy plugins and injector are for version comparisons only.
+
+For the test server, use [Zrips’ CMI-Vault build](https://www.zrips.net/cmivault/). The 1.7.4 download identifies itself as `1.7.3-CMI` in Paper. When upgrading, verify the official download and update `cmiVaultJar` and `cmiVaultSha256` in `runtime-exporter/compatibility.json` together. The launcher checks the local file on every start without downloading it again.
 
 Most tracked Spigot resource versions are checked through the public Spiget API. Residence is checked directly through its official free Zrips listing at `https://zrips.net/Residence/`, Paper builds through Paper's official Fill API, LuckPerms through its official metadata service, and PlaceholderAPI through its latest successful Jenkins artifact. Spiget and Zrips listing requests use a unique cache key because their cached pages can otherwise lag behind a plugin release. CMI companion downloads use their Zrips listings, while CMI-API uses its GitHub project version. PlaceholderAPI output includes both its plugin version and Jenkins build number. A failed or disabled network check never prevents the bot from starting; the command continues to show the local inventory.
 
