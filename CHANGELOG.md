@@ -2,6 +2,10 @@
 
 This file records material LookupBot changes by ship date. User-facing examples intentionally omit private identifiers, infrastructure details, credentials, and host-specific paths.
 
+## 2026-12-30
+
+- Check README and Discord help examples offline after data refreshes and before deployment. Report the plugin and example when a lookup is invalid or returns no matches.
+
 ## 2026-12-29
 
 - Limit `/lookup config` keyword suggestions to the selected file. Across all lookup types, autocomplete skips keywords that search would reject.

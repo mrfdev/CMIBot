@@ -367,7 +367,18 @@ async function main() {
       console.log(`[refresh] ${plugin.label}: ${plugin.version}`);
     }
     // Keep both restoration backups until the complete validation suite has passed.
-    if (plan) await checkAndPromoteDownloads(workspaceRoot, plan, catalog);
+    if (plan) {
+      // The download promotion gate already runs the full Node test suite.
+      await checkAndPromoteDownloads(workspaceRoot, plan, catalog);
+    } else {
+      console.log("[refresh] Checking documented lookups against the new indexes...");
+      try {
+        await execFileAsync(process.execPath, ["--test", "test/lookupExamples.test.js"], { cwd: workspaceRoot });
+      } catch (error) {
+        if (error.stdout) console.error(error.stdout.trim());
+        throw error;
+      }
+    }
     refreshCompleted = true;
   } catch (error) {
     console.error(`[refresh] ${error instanceof Error ? error.message : error}`);

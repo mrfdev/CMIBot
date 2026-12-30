@@ -114,26 +114,43 @@ Support members can browse search examples, options, files, stats and versions. 
 
 ### Examples
 
+Run each example in the matching plugin channel.
+
+#### CMI
+
 ```text
 /lookup config dynmap
 /lookup config chat file:Chat.yml
-/lookup config coal file:miner.yml
 /lookup config "teleport request" mode:whole
 /lookup language "was fireballed by"
+/lookup lang balance mode:broad
 /lookup placeholder balance
 /lookup material shulker
-/lookup cmd balance
+/lookup command balance
 /lookup cmd balance related:true
 /lookup ask question:"How do I configure the balance command?"
-/lookup perm cmi.command.balance
+/lookup permission cmi.command.balance
 /lookup faq refund
-/lookup cmd bottle
-/lookup perm bottledexp.command.consume
+/lookup tabcomplete [playername]
 /lookup latest
 /lookup latest public:true
 /lookup latest scope:all
 /lookup latest changes:true
 /lookup latest scope:all changes:true
+```
+
+#### Jobs
+
+```text
+/lookup config coal file:miner.yml
+/lookup cmd join
+```
+
+#### BottledExp
+
+```text
+/lookup cmd bottle
+/lookup perm bottledexp.command.consume
 ```
 
 ### Search Synonyms
@@ -223,9 +240,11 @@ The refresh script performs these steps:
 8. Verifies every core config and English locale exists, then copies only reviewed YAML configuration and language files into the plugin directories.
 9. Regenerates supplemental command, permission, and placeholder indexes from runtime metadata, with each jar's `plugin.yml` as a fallback for root commands and declared permissions.
 10. Writes `data/versions.json` from Paper state and every jar's `plugin.yml` metadata. The internal exporter is excluded from this catalog.
-11. Removes the temporary backup only after the entire refresh succeeds.
+11. Tests the README and Discord help examples against the refreshed indexes before removing the temporary backups.
 
-Before synchronization, the workflow also backs up every managed repository plugin tree and `data/versions.json`. If startup, synchronization, index generation, or version generation fails, both the previous working server and repository lookup data are restored automatically; the failed clone is retained under `servers/Paper-26.3.failed-*` for diagnosis.
+Run `node --test test/lookupExamples.test.js` to check the current files offline without starting Paper. The test validates command options, looks up search examples in their plugin contexts and checks for local evidence for private questions. It never posts to Discord, calls an AI model or runs admin commands. A failed example identifies the plugin and the README line or help topic. The full test suite also runs this check before deployment.
+
+Before synchronization, the workflow also backs up every managed repository plugin tree and `data/versions.json`. If startup, synchronization, index generation, version generation or the example check fails, the workflow restores both the previous working server and repository lookup data. It retains the failed clone under `servers/Paper-26.3.failed-*` for diagnosis.
 
 The [snapshot policy](src/snapshotPolicy.js) lists the generated files that a refresh may copy. Review new plugin output before adding a path. Saves, skin caches, sales logs, votes, signs, boosts and ownership records stay out even when empty. Search also skips these paths and CMI custom aliases, custom text, dialogs and kits, including when a local search pattern names them explicitly. The standard alias settings and the Jobs option reference remain searchable.
 
