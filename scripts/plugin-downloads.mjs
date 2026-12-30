@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -317,7 +317,7 @@ export async function prepareDailyUpdates(root, { request = globalThis.fetch, ..
       plan.blocked.push({ id, reason });
     }
   }
-  return { ...plan, candidates };
+  return { ...plan, candidates, daily: true };
 }
 
 export async function installCandidates(directory, plan) {
@@ -345,7 +345,7 @@ export function verifyStartup(log, plugins) {
   }
 }
 
-export async function verifyExport(root, plan, catalog) {
+export async function verifyExport(root, plan, catalog, { firstBootOnly = false } = {}) {
   const { serverDirectory, serversRoot, templateDirectory } = runtimeServerPaths(root, plan.compatibility);
   const expected = plan.catalog.plugins.map((plugin) => {
     const replacement = plan.candidates.find((item) => item.id === plugin.id);
@@ -369,8 +369,13 @@ export async function verifyExport(root, plan, catalog) {
       throw new Error(`${item.label} JAR changed during the refresh.`);
     }
   }
-  for (const file of ["refresh-last.log", "smoke-java27-last.log"]) {
-    verifyStartup(await fs.readFile(path.join(serversRoot, file), "utf8"), expected);
+  verifyStartup(await fs.readFile(path.join(serversRoot, "refresh-last.log"), "utf8"), expected);
+  if (!firstBootOnly) {
+    const smoke = await fs.readFile(path.join(serversRoot, "smoke-java27-last.log"), "utf8");
+    verifyStartup(smoke, expected);
+    if (plan.luckPermsNeedsMutation !== undefined && /WARNING: Final field .* by class me\.lucko\.luckperms\./.test(smoke)) {
+      throw new Error("LuckPerms still reports a final-field mutation on the verification boot.");
+    }
   }
 }
 
@@ -385,11 +390,56 @@ function runCheck(root, script) {
   });
 }
 
+async function replaceManifest(file, expected, contents) {
+  const temp = file + "." + randomUUID();
+  try {
+    await fs.writeFile(temp, contents, { flag: "wx" });
+    if (!(await fs.lstat(file)).isFile() || await fs.readFile(file, "utf8") !== expected) {
+      throw new Error("Compatibility manifest changed during validation. Inspect the working copy.");
+    }
+    await fs.rename(temp, file);
+  } finally {
+    await fs.rm(temp, { force: true });
+  }
+}
+
 export async function checkAndPromoteDownloads(root, plan, catalog, check = runCheck) {
-  for (const script of ["check", "check:paper", "smoke:java27"]) await check(root, script);
+  for (const script of ["check", "check:paper"]) await check(root, script);
+  const item = plan.daily && plan.candidates.find((entry) => entry.id === "luckperms");
+  if (!item) return smokeAndPromote(root, plan, catalog, check);
+
+  if (typeof plan.luckPermsNeedsMutation !== "boolean" || item.source?.href !== officialArtifact(item) ||
+      item.jar !== `LuckPerms-Bukkit-${item.version}.jar` || sha256(item.bytes) !== item.sha256) {
+    throw new Error("Missing LuckPerms probe or unverified candidate.");
+  }
+  // Verify the exact installed bytes, full plugin inventory and first boot before
+  // granting anything to the second JVM. The normal smoke command reads this file.
+  await verifyExport(root, plan, catalog, { firstBootOnly: true });
+  const file = path.join(root, "runtime-exporter/compatibility.json");
+  const original = await fs.readFile(file, "utf8");
+  const next = JSON.parse(original);
+  if (!isDeepStrictEqual(next, plan.compatibility)) throw new Error("Compatibility manifest changed during refresh.");
+  if (plan.luckPermsNeedsMutation) next.luckPermsFinalFieldMutation = { jar: item.jar, sha256: item.sha256 };
+  else delete next.luckPermsFinalFieldMutation;
+  const proposed = isDeepStrictEqual(next, plan.compatibility) ? original : JSON.stringify(next, null, 2) + "\n";
+  console.log(`[refresh] LuckPerms ${item.version}: verifying ${plan.luckPermsNeedsMutation ? "the final-field grant" : "Java defaults"}.`);
+  if (proposed !== original) await replaceManifest(file, original, proposed);
+  try {
+    await smokeAndPromote(root, plan, catalog, check, next);
+  } catch (error) {
+    if (proposed !== original) await replaceManifest(file, proposed, original);
+    throw error;
+  }
+}
+
+async function smokeAndPromote(root, plan, catalog, check, expectedCompatibility) {
+  await check(root, "smoke:java27");
   const saved = JSON.parse(await fs.readFile(path.join(root, "data/versions.json"), "utf8"));
   if (!isDeepStrictEqual(saved, catalog)) throw new Error("The generated catalog changed during validation.");
   await verifyExport(root, plan, catalog);
+  if (expectedCompatibility && !isDeepStrictEqual(await readRuntimeCompatibility(root), expectedCompatibility)) {
+    throw new Error("Compatibility manifest changed during the verification boot.");
+  }
   if (!plan.candidates.length) return;
   const { templateDirectory, serversRoot } = runtimeServerPaths(root, plan.compatibility);
   const plugins = path.join(templateDirectory, "plugins");

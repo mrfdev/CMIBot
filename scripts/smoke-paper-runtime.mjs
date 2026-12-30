@@ -56,10 +56,37 @@ async function needsLuckPermsCompatibility(serverDirectory, compatibility, javaV
   return createHash("sha256").update(bytes).digest("hex") === pin.sha256;
 }
 
+// Only inspect this boot's JVM stderr. A plugin log, a stale smoke log or the JVM's
+// generic advice alone must never authorize a classpath-wide grant.
+function luckPermsMutationWarning(stderr, serverDirectory, jar, temp) {
+  const lines = stderr.split(/\r?\n/);
+  const mutations = lines.filter((line) => line.startsWith("WARNING: Final field "));
+  if (!mutations.some((line) => line.includes("by class me.lucko.luckperms."))) return false;
+  const plugins = path.join(serverDirectory, "plugins");
+  const recognized = mutations.every((line) => {
+    const match = line.match(/^WARNING: Final field [\w$]+ in class [\w.$]+ has been mutated reflectively by class (me\.lucko\.luckperms\.[\w.$]+) in unnamed module @[\da-f]+ \((file:.*)\)$/);
+    if (!match) return false;
+    const source = fileURLToPath(match[2]);
+    if (source === path.join(plugins, jar)) return true;
+    // The Bukkit loader extracts its embedded plugin into java.io.tmpdir.
+    if (match[1].startsWith("me.lucko.luckperms.bukkit.")) {
+      return path.dirname(source) === temp && /^luckperms-jarinjar\d+\.jar\.tmp$/.test(path.basename(source));
+    }
+    return match[1].startsWith("me.lucko.luckperms.lib.commodore.") &&
+      path.dirname(source) === path.join(plugins, "LuckPerms", "libs") &&
+      /^commodore-[\w.-]+\.jar$/.test(path.basename(source));
+  });
+  if (!recognized || !lines.includes("WARNING: Use --enable-final-field-mutation=ALL-UNNAMED to avoid a warning")) {
+    throw new Error("Ambiguous JVM final-field warning during the LuckPerms probe. Review the local log.");
+  }
+  return true;
+}
+
 async function launchPaper({
   serverDirectory,
   javaBinary,
   javaVersion,
+  probeLuckPerms,
   compatibility,
   logPath,
   startupTimeoutMs = 180_000,
@@ -69,7 +96,7 @@ async function launchPaper({
   settleDelayMs = 2_000,
   spawnProcess = spawn,
   writeOutput = (text) => process.stdout.write(text),
-}, vaultJar, launcher) {
+}, vaultJar, { args, temp }) {
   const output = [];
   let outputTail = "";
   let ready = false;
@@ -79,7 +106,8 @@ async function launchPaper({
   let stopRequested = false;
   let failure = null;
   const timers = new Set();
-  const luckPermsCompatibility = await needsLuckPermsCompatibility(serverDirectory, compatibility, javaVersion);
+  const probeErrors = [];
+  const luckPermsCompatibility = !probeLuckPerms && await needsLuckPermsCompatibility(serverDirectory, compatibility, javaVersion);
   const exporterVersion = compatibility.exporterVersion.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const enabledPattern = new RegExp(`\\[LookupRuntimeExporter\\] Enabling LookupRuntimeExporter v${exporterVersion}(?:\\s|$)`);
   const child = spawnProcess(
@@ -87,10 +115,11 @@ async function launchPaper({
     [
       "-Xms512M",
       "-Xmx2G",
+      ...(probeLuckPerms ? [`-Djava.io.tmpdir=${temp}`] : []),
       ...(luckPermsCompatibility ? ["--enable-final-field-mutation=ALL-UNNAMED"] : []),
       "-Dfile.encoding=UTF-8",
       "-Dterminal.ansi=false",
-      ...launcher,
+      ...args,
       "--nogui",
       "--add-plugin", vaultJar,
     ],
@@ -171,7 +200,10 @@ async function launchPaper({
     }
   };
   child.stdout.on("data", handleOutput);
-  child.stderr.on("data", handleOutput);
+  child.stderr.on("data", (chunk) => {
+    if (probeLuckPerms) probeErrors.push(chunk);
+    handleOutput(chunk);
+  });
   child.stdin.on("error", (error) => fail(`Paper command input failed: ${error.message}`));
   const exitCode = await new Promise((resolve) => {
     child.once("error", (error) => { failure ??= error; });
@@ -190,6 +222,9 @@ async function launchPaper({
   return {
     warningCount: lines.filter((line) => /\bWARN\b|\bWARNING:/.test(line)).length,
     errorCount: lines.filter((line) => /\b(?:ERROR|SEVERE)\b/.test(line)).length,
+    ...(probeLuckPerms && {
+      luckPermsNeedsMutation: luckPermsMutationWarning(Buffer.concat(probeErrors).toString(), serverDirectory, probeLuckPerms, temp),
+    }),
   };
 }
 

@@ -272,6 +272,101 @@ const startup = "[CMI] Enabling CMI v9.8.12.4\nDone (1.0s)!\n" +
   "[Vault] Economy: CMIEconomy [CMIEconomy]\n[Vault] Permission: LuckPerms [LuckPerms, SuperPerms]\n" +
   "[LookupRuntimeExporter] LOOKUP_EXPORT_COMPLETE entries=23 warnings=0\nStopping server\n";
 
+async function dailyLuckPerms(t) {
+  const { root, template, clone, jar, downloads, catalog, pin } = await fixture(t, [lp]);
+  const file = path.join(root, "runtime-exporter/compatibility.json");
+  await pin({ luckPermsFinalFieldMutation: { jar: lp.jar, sha256: "1".repeat(64) } });
+  const original = await fs.readFile(file, "utf8");
+  const name = "LuckPerms-Bukkit-5.5.107.jar";
+  await jar("../official.jar", "5.5.107", { name: "LuckPerms" });
+  const bytes = await fs.readFile(path.join(root, "official.jar"));
+  const url = "https://download.luckperms.net/1694/bukkit/loader/" + name;
+  const plan = await prepareDailyUpdates(root, { downloads, request: async (target) => {
+    if (target === lp.versionSource.url) return Response.json({ version: "5.5.107", downloads: { bukkit: url } });
+    assert.equal(target, url);
+    return new Response(bytes);
+  } });
+  const [item] = plan.candidates;
+  const target = { ...catalog, plugins: [{ ...lp, version: item.version, jar: name }] };
+  await fs.copyFile(path.join(template, lp.jar), path.join(clone, lp.jar));
+  await installCandidates(clone, plan);
+  await fs.writeFile(path.join(clone, "LookupRuntimeExporter.jar"), "");
+  await fs.writeFile(path.join(root, "data/versions.json"), JSON.stringify(target));
+  const log = startup.replace("[CMI] Enabling CMI v9.8.12.4", "[LuckPerms] Enabling LuckPerms v5.5.107");
+  const refresh = path.join(root, "servers/refresh-last.log");
+  const smoke = path.join(root, "servers/smoke-java27-last.log");
+  await fs.writeFile(refresh, log);
+  await fs.writeFile(smoke, log);
+  return { root, template, clone, file, original, item, plan, target, refresh, smoke, log };
+}
+
+for (const needed of [true, false]) {
+  test(`daily LuckPerms refresh ${needed ? "updates" : "removes"} the compatibility pin and checks the result`, async (t) => {
+    const { root, template, file, original, item, plan, target } = await dailyLuckPerms(t);
+    plan.luckPermsNeedsMutation = needed;
+    const expected = JSON.parse(original);
+    if (needed) expected.luckPermsFinalFieldMutation = { jar: item.jar, sha256: item.sha256 };
+    else delete expected.luckPermsFinalFieldMutation;
+    const calls = [];
+    await checkAndPromoteDownloads(root, plan, target, async (_, script) => {
+      calls.push(script);
+      if (script === "smoke:java27") assert.deepEqual(JSON.parse(await fs.readFile(file)), expected);
+      assert.deepEqual(await fs.readdir(template), [lp.jar]);
+    });
+    assert.deepEqual(calls, ["check", "check:paper", "smoke:java27"]);
+    assert.deepEqual(JSON.parse(await fs.readFile(file)), expected);
+    assert.deepEqual(await fs.readdir(template), [item.jar]);
+  });
+}
+
+test("daily LuckPerms updates require verified bytes and restore the exact prior pin on failure", async (t) => {
+  const { root, template, clone, file, original, item, plan, target, refresh, smoke, log } = await dailyLuckPerms(t);
+  const untouched = async () => {
+    assert.equal(await fs.readFile(file, "utf8"), original);
+    assert.deepEqual(await fs.readdir(template), [lp.jar]);
+  };
+  const noSmoke = async (_, script) => assert.notEqual(script, "smoke:java27");
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, noSmoke), /probe/i);
+  plan.luckPermsNeedsMutation = true;
+  const source = item.source;
+  item.source = new URL(source.href + "?unverified");
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, noSmoke), /unverified/);
+  item.source = source;
+  await fs.writeFile(refresh, log.replace("v5.5.107", "v5.5.9"));
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, noSmoke), /stay enabled/);
+  await fs.writeFile(refresh, log);
+  await fs.writeFile(path.join(clone, item.jar), "tampered");
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, noSmoke), /changed during/);
+  await fs.writeFile(path.join(clone, item.jar), item.bytes);
+  await untouched();
+  for (const need of [true, false]) {
+    plan.luckPermsNeedsMutation = need;
+    await assert.rejects(checkAndPromoteDownloads(root, plan, target, async (_, script) => {
+      if (script === "smoke:java27") throw new Error("forced failure");
+    }), /forced failure/);
+    await untouched();
+  }
+  await fs.writeFile(smoke, "WARNING: Final field customSuggestions in class com.mojang.brigadier.tree.ArgumentCommandNode has been mutated reflectively by class me.lucko.luckperms.lib.commodore.BrigadierReflection\n" + log);
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, async () => {}), /final.field/i);
+  await untouched();
+  await fs.writeFile(smoke, log);
+  plan.luckPermsNeedsMutation = true;
+  await fs.writeFile(path.join(root, "servers/plugin-archive"), "block promotion");
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, async () => {}), { code: "EEXIST" });
+  await untouched();
+});
+
+test("a daily LuckPerms probe preserves concurrent manifest edits and the previous plugin", async (t) => {
+  const { root, template, file, original, plan, target } = await dailyLuckPerms(t);
+  plan.luckPermsNeedsMutation = true;
+  const edited = JSON.stringify({ ...JSON.parse(original), paperBuild: 278 });
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, async (_, script) => {
+    if (script === "smoke:java27") await fs.writeFile(file, edited);
+  }), /manifest changed/);
+  assert.equal(await fs.readFile(file, "utf8"), edited);
+  assert.deepEqual(await fs.readdir(template), [lp.jar]);
+});
+
 test("daily validation rejects the old missing-Vault exception and missing providers", () => {
   assert.throws(() => verifyStartup("[00:00:00 ERROR]: [Jobs] Vault is required by this plugin for economy support!\n" + startup, []), /error/i);
   assert.throws(() => verifyStartup(startup.replace("Permission: LuckPerms", "Permission: SuperPerms"), []), /Vault/);

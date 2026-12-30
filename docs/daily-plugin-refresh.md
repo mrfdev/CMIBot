@@ -31,12 +31,23 @@ Run `npm run refresh:data -- --daily` once for the whole batch. When a refresh i
 
 Both runs load only the SHA-256-pinned CMI-Vault JAR from `companions/` and temporarily enable CMI economy. Before export, `vault-info` must report `CMIEconomy` and `LuckPerms` as the economy and permission providers. Missing Vault hooks and Paper errors block promotion. After shutdown, confirm the exported CMI config retains the fresh-install `Economy.Enabled: false` default. Keep the injector and proxy JARs out of `plugins/`. This checks startup, metadata export and shutdown. It does not exercise gameplay.
 
+### LuckPerms compatibility
+
+Only a verified LuckPerms Bukkit upgrade in `--daily` mode can change `luckPermsFinalFieldMutation` in `runtime-exporter/compatibility.json`. The two existing boots do the work.
+
+1. The clean export starts without the final-field grant. The runner inspects this JVM's standard error for a final-field mutation attributed to LuckPerms or its Commodore library. A matching warning in `servers/refresh-last.log` is expected for affected releases. Ambiguous attribution stops the upgrade.
+2. After verifying the first boot and JARs, the refresh temporarily sets the exact candidate filename and SHA-256 if the warning was confirmed. Otherwise it removes the old exception. The normal smoke test uses that decision. The grant applies to all classpath code in the loopback test process, so check `servers/smoke-java27-last.log` for a clean second boot.
+
+If verification or promotion fails, the refresh rolls back its manifest edit. After an interrupted run, compare the manifest and template with the pre-run backup before resuming. Keep the installed version and hash together. A manual refresh or a daily run without a LuckPerms upgrade leaves this field alone.
+
+### Promote the validated batch
+
 Only a successful batch can replace the template plugin directory. The old directory goes under `servers/plugin-archive/downloads-*/previous`. Preflight failure leaves the existing server and template intact. A failed generation or check restores the previous disposable server and managed data. Restore any separately staged Paper changes from backup. Save diagnostics and stop without committing, pushing, deploying or restarting. For manual operation, `--downloads` restricts the batch to local candidates and plain `npm run refresh:data` regenerates from the installed JARs only.
 
 ## Publish only after review
 
 Review the generated configs, English locales, indexes and catalog. The [snapshot policy](../src/snapshotPolicy.js) permits selected fresh-install YAML files only. Review any new configuration families before adding them. Keep saves, player caches, transaction logs and custom server examples out even when empty. Check CMI `info.WarmUp`, `command.aliaseditor` and `command.armorstand`. Preserve genuine changes. Follow the normal snapshot procedure for proven generation noise and repeat affected checks after edits. On a failed review restore the backups, including the previous template. Never advance `generatedAt` by hand.
 
-Run `git diff --check`. Stage only reviewed snapshot changes and any intentional Paper pin changes. Run `git diff --cached --check` and `npm run check:public` on those staged files before committing. Keep downloaded JARs, receipts, backups and logs out of Git. Push over HTTPS, verify the revision, then use `./scripts/remote update` followed by `./scripts/remote deploy`. Deployment already restarts the single managed bot and rolls back on failed health checks. Do not restart a second time.
+Run `git diff --check`. Stage the reviewed snapshot together with any verified LuckPerms compatibility change and intentional Paper pin changes. Run `git diff --cached --check` and `npm run check:public` on those staged files before committing. Keep downloaded JARs, receipts, backups and logs out of Git. Push over HTTPS, verify the revision, then use `./scripts/remote update` followed by `./scripts/remote deploy`. Deployment already restarts the single managed bot and rolls back on failed health checks. Do not restart a second time.
 
 Verify the deployed revision, generation timestamp, upgraded plugin versions, the stable Paper 26.3 recommendation and exact JAR link, the optional 26.4.1 build and channel, one connected Discord process and any genuine remaining alerts. Use the existing UpdateAlerts confirmation hook only after a healthy forward deployment. Report plugin and Paper version changes together with any blocked upgrades. An unchanged alert stays quiet through restarts until its reminder is due. Keep genuine alert settings enabled. Keep private details out of notices.

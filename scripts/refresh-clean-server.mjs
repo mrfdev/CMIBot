@@ -346,10 +346,13 @@ async function main() {
       `[refresh] Starting Paper ${compatibility.paperVersion} build ${compatibility.paperBuild} ` +
         `${compatibility.paperChannel} with ${javaBinary} (${javaVersion.version}, ${javaVersion.vendor})...`,
     );
-    await runPaperSmoke({
+    const probe = daily && plan.candidates.find((item) => item.id === "luckperms");
+    const smoke = await runPaperSmoke({
       serverDirectory, javaBinary, javaVersion, compatibility, exporterTimeoutMs,
+      probeLuckPerms: probe?.jar,
       logPath: path.join(serversRoot, "refresh-last.log"),
     });
+    if (probe) plan.luckPermsNeedsMutation = smoke.luckPermsNeedsMutation;
     await validateGeneratedData();
     console.log("[refresh] Backing up managed repository data before synchronization...");
     repositoryBackupEntries = await backupRepositoryData(repositoryBackupDirectory);

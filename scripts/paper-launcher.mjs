@@ -47,7 +47,7 @@ export async function withPaperLauncher(options, run) {
     if (!(await fs.lstat(original)).isFile()) throw new Error("Expected a regular server.properties file.");
     await fs.copyFile(original, settings);
     const entry = await paperEntryPoint(options, temp);
-    return await run([...entry, "--config", settings, "--server-ip", "127.0.0.1"]);
+    return await run({ temp, args: [...entry, "--config", settings, "--server-ip", "127.0.0.1"] });
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }

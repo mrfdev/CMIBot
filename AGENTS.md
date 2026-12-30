@@ -20,7 +20,7 @@
 - Do not download JDKs or fall back to another major/vendor. Do not bypass validation with individual Java binaries, ambient shell Java, or JVM/compiler environment flags.
 - Use `npm run build:exporter` for a clean exporter build; `npm run refresh:data` also builds cleanly before running Oracle JDK 27. Verify with `npm run check`, `npm run check:paper`, and `npm run smoke:java27`. Report actual compiler/test paths, versions, Oracle vendor, and Java 25 bytecode.
 - Preserve the operator's `eula.txt` during refreshes. The macOS 27 launcher for Paper 26.3 and OSHI 6.9.0 uses the same Oracle JDK 25 compiler and Oracle JDK 27 runtime. Verify startup logs and unchanged JARs when changing this workaround.
-- Keep the LuckPerms final-field grant confined to the loopback test JVM. It applies to all classpath code in that process. Test newer LuckPerms releases with Java's defaults and verify the official JAR and logs before changing the compatibility hash.
+- Keep the LuckPerms final-field grant confined to the loopback test JVM. It applies to all classpath code in that process. Daily upgrades test the verified official JAR with Java's defaults first. Review the two startup logs and commit the resulting `luckPermsFinalFieldMutation` update or removal with the verified plugin snapshot. Never carry the grant forward based on version alone.
 - The bot's unit tests run on Node.js. Paper integration checks cover startup, metadata export, and shutdown; do not claim interactive gameplay coverage.
 
 ### Issue tracker

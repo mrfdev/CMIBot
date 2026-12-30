@@ -4,6 +4,7 @@ This file records material LookupBot changes by ship date. User-facing examples 
 
 ## 2026-12-30
 
+- Check each verified LuckPerms upgrade during the daily refresh and automatically update or remove its Java compatibility hash after testing both boots.
 - Run Paper exports on loopback with temporary settings, omit the unused Vector module and enable Java 27 final-field updates for the test JVM only when the reviewed LuckPerms 5.5.106 JAR matches. Count JVM warnings in the smoke summary.
 - Preserve the test template's EULA file and supply the missing macOS 27 name to Paper 26.3 during clean refreshes and smoke tests.
 - Load the verified CMI-Vault companion on the Paper test server. Check CMI economy and LuckPerms permissions during refreshes and keep the original CMI economy setting in lookup results.

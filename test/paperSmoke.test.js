@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { runPaperSmoke } from "../scripts/smoke-paper-runtime.mjs";
 import { needsMacNameTable } from "../scripts/paper-launcher.mjs";
 
@@ -26,6 +27,13 @@ async function smokeFixture(t, mode) {
     import readline from "node:readline";
     import fs from "node:fs";
     const mode = ${JSON.stringify(mode)};
+    if (mode === "probe") {
+      const { out, err } = JSON.parse(fs.readFileSync("diagnostics.json", "utf8"));
+      console.log(out);
+      const message = err.replace("<temp>", process.argv[2]);
+      process.stderr.write(message.slice(0, 40));
+      process.stderr.write(message.slice(40));
+    }
     if (mode === "rewrite-properties") {
       const settings = process.argv[1];
       if (!fs.readFileSync(settings, "utf8").includes("server-port=0")) process.exit(2);
@@ -81,7 +89,8 @@ async function smokeFixture(t, mode) {
     spawnProcess: (_binary, args, spawnOptions) => {
       launchArgs = args;
       const settings = args.includes("--config") ? args[args.indexOf("--config") + 1] : "server.properties";
-      const child = spawn(process.execPath, ["--input-type=module", "--eval", source, settings], spawnOptions);
+      const tmp = args.find((arg) => arg.startsWith("-Djava.io.tmpdir="))?.slice("-Djava.io.tmpdir=".length);
+      const child = spawn(process.execPath, ["--input-type=module", "--eval", source, settings, tmp || ""], spawnOptions);
       t.after(() => {
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       });
@@ -149,6 +158,43 @@ test("the test JVM skips Vector and only grants final-field access for the revie
   await fs.rename(other, file + ".original");
   await fs.symlink(file + ".original", file);
   await checkLaunch(false);
+});
+
+test("the first LuckPerms boot uses Java defaults and identifies only its own JVM diagnostics", async (t) => {
+  const { options, args } = await smokeFixture(t, "probe");
+  const jar = "LuckPerms-Bukkit-5.5.107.jar";
+  options.javaVersion = { feature: 27, vendor: "Oracle Corporation" };
+  options.compatibility.paperVersion = "26.3";
+  options.compatibility.luckPermsFinalFieldMutation = { jar, sha256: createHash("sha256").update("test").digest("hex") };
+  const plugins = path.join(options.serverDirectory, "plugins");
+  await fs.writeFile(path.join(plugins, jar), "test");
+  const source = pathToFileURL(path.join(plugins, "LuckPerms/libs/commodore-2.3-remapped.jar")).href;
+  const warning = "WARNING: Final field customSuggestions in class com.mojang.brigadier.tree.ArgumentCommandNode " +
+    "has been mutated reflectively by class me.lucko.luckperms.lib.commodore.BrigadierReflection " +
+    "in unnamed module @abc123 (" + source + ")\n" +
+    "WARNING: Use --enable-final-field-mutation=ALL-UNNAMED to avoid a warning\n" +
+    "WARNING: Mutating final fields will be blocked in a future release unless final field mutation is enabled\n";
+  const probe = async (err, out = "") => {
+    await fs.writeFile(path.join(options.serverDirectory, "diagnostics.json"), JSON.stringify({ out, err }));
+    const result = await runPaperSmoke({ ...options, probeLuckPerms: jar });
+    assert.ok(args().every((arg) => !arg.includes("final-field-mutation")));
+    return result.luckPermsNeedsMutation;
+  };
+  assert.equal(await probe(warning), true);
+  const permissions = warning.replace("customSuggestions", "permSubs")
+    .replace("com.mojang.brigadier.tree.ArgumentCommandNode", "org.bukkit.plugin.SimplePluginManager")
+    .replace("lib.commodore.BrigadierReflection", "bukkit.inject.server.InjectorSubscriptionMap")
+    .replace(source, "file:<temp>/luckperms-jarinjar123456.jar.tmp");
+  assert.equal(await probe(permissions), true);
+  await assert.rejects(probe(permissions.replace("<temp>", "/somewhere")), /ambiguous/i);
+  assert.equal(await probe(permissions.replace("file:<temp>/luckperms-jarinjar123456.jar.tmp", pathToFileURL(path.join(plugins, jar)).href)), true);
+  assert.equal(await probe(""), false);
+  assert.equal(await probe("WARNING: unrelated JVM diagnostic\n", warning), false);
+  const other = warning.replace("me.lucko.luckperms.", "another.plugin.");
+  assert.equal(await probe(other), false);
+  await assert.rejects(probe(warning + other), /ambiguous/i);
+  await assert.rejects(probe(warning.replace(source, "file:/other.jar")), /ambiguous/i);
+  await assert.rejects(probe(warning.split("\n")[0]), /ambiguous/i);
 });
 
 test("Paper uses the existing EULA file without a command-line override", async (t) => {
