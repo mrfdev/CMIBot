@@ -13,6 +13,7 @@ async function smokeFixture(t, mode) {
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const logPath = path.join(directory, "smoke.log");
   await fs.writeFile(path.join(directory, "eula.txt"), "# Previously configured by operator\neula=true\n");
+  await fs.writeFile(path.join(directory, "server.properties"), "server-ip=localhost\nserver-port=0\n");
   const cmiVaultJar = "Vault-1.7.4.jar";
   const vault = path.join(directory, "companions", cmiVaultJar);
   const config = path.join(directory, "plugins/CMI/config.yml");
@@ -25,11 +26,17 @@ async function smokeFixture(t, mode) {
     import readline from "node:readline";
     import fs from "node:fs";
     const mode = ${JSON.stringify(mode)};
+    if (mode === "rewrite-properties") {
+      const settings = process.argv[1];
+      if (!fs.readFileSync(settings, "utf8").includes("server-port=0")) process.exit(2);
+      fs.writeFileSync(settings, "server-ip=127.0.0.1\\n");
+    }
     setInterval(() => {}, 1000);
     if (mode === "stuck-shutdown") process.on("SIGTERM", () => {});
     if (mode !== "stuck-startup") {
       console.log("[INFO]: [LookupRuntimeExporter] " + (mode === "load-only" ? "Loading server plugin" : "Enabling") + " LookupRuntimeExporter v2.3.4");
       if (mode === "unrelated") {
+        console.error("WARNING: Unrelated JVM diagnostic");
         console.log("[WARN]: Unrelated warning");
         console.log("[ERROR]: Unrelated diagnostic");
       }
@@ -73,7 +80,8 @@ async function smokeFixture(t, mode) {
     writeOutput: () => {},
     spawnProcess: (_binary, args, spawnOptions) => {
       launchArgs = args;
-      const child = spawn(process.execPath, ["--input-type=module", "--eval", source], spawnOptions);
+      const settings = args.includes("--config") ? args[args.indexOf("--config") + 1] : "server.properties";
+      const child = spawn(process.execPath, ["--input-type=module", "--eval", source, settings], spawnOptions);
       t.after(() => {
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       });
@@ -85,9 +93,62 @@ async function smokeFixture(t, mode) {
 
 test("Paper smoke requires a completed export from the manifest version and preserves unrelated diagnostics", { timeout: 5_000 }, async (t) => {
   const { options, readLog } = await smokeFixture(t, "unrelated");
-  assert.deepEqual(await runPaperSmoke(options), { warningCount: 1, errorCount: 1 });
+  assert.deepEqual(await runPaperSmoke(options), { warningCount: 2, errorCount: 1 });
+  assert.match(await readLog(), /WARNING: Unrelated JVM diagnostic/);
   assert.match(await readLog(), /Unrelated warning/);
   assert.match(await readLog(), /command received: lookupexport[\s\S]*LOOKUP_EXPORT_COMPLETE[\s\S]*command received: stop/);
+});
+
+test("the test server listens on loopback without persisting command-line settings", async (t) => {
+  const { options, args } = await smokeFixture(t, "rewrite-properties");
+  const original = path.join(options.serverDirectory, "server.properties");
+  const before = await fs.readFile(original, "utf8");
+  await runPaperSmoke(options);
+  assert.equal(await fs.readFile(original, "utf8"), before);
+  assert.ok(args().indexOf("--server-ip") > args().indexOf("-jar"));
+  assert.equal(args()[args().indexOf("--server-ip") + 1], "127.0.0.1");
+  assert.ok(args().includes("--config"));
+  await assert.rejects(fs.access(args()[args().indexOf("--config") + 1]), { code: "ENOENT" });
+});
+
+test("the test JVM skips Vector and only grants final-field access for the reviewed LuckPerms JAR", async (t) => {
+  const { options, args } = await smokeFixture(t, "success");
+  const flag = "--enable-final-field-mutation=ALL-UNNAMED";
+  const pin = {
+    jar: "LuckPerms-Bukkit-5.5.106.jar",
+    sha256: createHash("sha256").update("reviewed").digest("hex"),
+  };
+  options.javaVersion = { feature: 27, vendor: "Oracle Corporation", osName: "Linux" };
+  options.compatibility.paperVersion = "26.3";
+  options.compatibility.luckPermsFinalFieldMutation = pin;
+  const file = path.join(options.serverDirectory, "plugins", pin.jar);
+  const checkLaunch = async (grant) => {
+    await runPaperSmoke(options);
+    const launch = args();
+    assert.ok(launch.every((arg) => !/jdk\.incubator\.vector|--illegal-final-field-mutation|^-Dluckperms\./.test(arg)));
+    assert.deepEqual(launch.filter((arg) => arg.startsWith("--enable-final-field-mutation")), grant ? [flag] : []);
+    if (grant) assert.ok(launch.indexOf(flag) < launch.indexOf("-jar"));
+  };
+  await checkLaunch(false);
+  await fs.writeFile(file, "reviewed");
+  await checkLaunch(true);
+  options.javaVersion.feature = 28;
+  await checkLaunch(false);
+  options.javaVersion.feature = 27;
+  options.compatibility.paperVersion = "26.4";
+  await checkLaunch(false);
+  options.compatibility.paperVersion = "26.3";
+  await fs.writeFile(file, "changed");
+  await checkLaunch(false);
+  await fs.writeFile(file, "reviewed");
+  const other = path.join(path.dirname(file), "LuckPerms-Bukkit-5.5.107.jar");
+  await fs.copyFile(file, other);
+  await checkLaunch(false);
+  await fs.unlink(file);
+  await checkLaunch(false);
+  await fs.rename(other, file + ".original");
+  await fs.symlink(file + ".original", file);
+  await checkLaunch(false);
 });
 
 test("Paper uses the existing EULA file without a command-line override", async (t) => {

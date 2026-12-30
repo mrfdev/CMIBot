@@ -238,7 +238,7 @@ The refresh script performs these steps:
 3. Removes generated plugin, world, log, and Paper config state from the clone only.
 4. Runs Paperclip's documented patch-only mode in the clone so the exact pinned Paper API and runtime libraries are present without starting the template.
 5. Builds `LookupRuntimeExporter` with JDK 25 against the API coordinate in `runtime-exporter/compatibility.json`, verifies Java 25 class bytecode, and places the jar in the disposable clone only.
-6. Temporarily enables CMI economy and starts the disposable Paper server on Oracle JDK 27 with a 2 GB heap ceiling. Paper loads the pinned CMI-Vault companion using `--add-plugin`.
+6. Temporarily enables CMI economy and starts the disposable Paper server on loopback with Oracle JDK 27 and a 2 GB heap ceiling. Paper loads the pinned CMI-Vault companion using `--add-plugin`.
 7. Once Paper is ready, runs `vault-info` and `lookupexport`, waits for export completion, then stops the server. Both refresh and smoke runs require CMI economy and LuckPerms permissions through Vault. The runner restores `Economy.Enabled` before copying any files. The fresh-install default is `false`.
 8. Verifies every core config and English locale exists, then copies only reviewed YAML configuration and language files into the plugin directories.
 9. Regenerates supplemental command, permission, and placeholder indexes from runtime metadata, with each jar's `plugin.yml` as a fallback for root commands and declared permissions.
@@ -398,6 +398,10 @@ The maintenance scripts discover installed Oracle JDKs on every invocation using
 Run `npm run check` for the full Node.js test suite, documentation drift, and offline Paper compatibility checks, followed by `npm run check:paper` and `npm run smoke:java27` for live build verification and the installed Paper integration test. The bot and its automated unit tests are Node.js, not JVM applications; the Java verification covers clean exporter compilation, metadata export, and test-server startup/shutdown, not interactive player behavior.
 
 Each smoke command requires Paper readiness, the manifest's exporter version, a completed `lookupexport`, and a successful shutdown. Startup, export, and shutdown have separate deadlines; a hung shutdown is terminated. The log retains plugin warnings and errors for review, including optional-integration warnings that do not prevent export.
+
+The automated server binds only to the loopback interface using [Paper's CLI options](https://docs.papermc.io/paper/reference/cli-arguments/). It uses a temporary copy of `server.properties` because Paper saves the command-line address. Metadata export does not require the incubating Vector API, so the runner omits it. The smoke summary counts JVM `WARNING:` lines alongside Paper warnings.
+
+LuckPerms 5.5.106 uses reflection to update final fields in Bukkit permissions and Brigadier command suggestions. On Oracle JDK 27 and Paper 26.3, the runner passes [`--enable-final-field-mutation=ALL-UNNAMED`](https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html) only when a single LuckPerms JAR matches the filename and SHA-256 in `luckPermsFinalFieldMutation`. This grants access to **all classpath code in that test JVM**. No global Java options or plugin settings change. A new LuckPerms build gets the JVM defaults automatically. Check its startup log before deciding whether it still needs this option.
 
 The operator manages `eula.txt` in the test template. The refresh copies it unchanged. Startup requires an existing `eula=true` setting and stops if the file is absent or disabled. The runner never writes the setting or passes [Paper's EULA override](https://docs.papermc.io/paper/reference/system-properties/#commojangeulaagree).
 

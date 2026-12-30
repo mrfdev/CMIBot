@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,9 +42,24 @@ export async function runPaperSmoke(options) {
   );
 }
 
+// LuckPerms updates final Bukkit permission fields as well as Brigadier suggestions.
+// The JVM grant covers all classpath code, so let new or ambiguous builds run with Java's defaults.
+async function needsLuckPermsCompatibility(serverDirectory, compatibility, javaVersion) {
+  const pin = compatibility.luckPermsFinalFieldMutation;
+  if (!pin || compatibility.paperVersion !== "26.3" || javaVersion?.feature !== 27 ||
+      javaVersion.vendor !== "Oracle Corporation") return false;
+  const plugins = path.join(serverDirectory, "plugins");
+  const jars = (await fs.readdir(plugins, { withFileTypes: true }))
+    .filter((entry) => /^LuckPerms.*\.jar$/i.test(entry.name));
+  if (jars.length !== 1 || !jars[0].isFile() || jars[0].name !== pin.jar) return false;
+  const bytes = await fs.readFile(path.join(plugins, jars[0].name));
+  return createHash("sha256").update(bytes).digest("hex") === pin.sha256;
+}
+
 async function launchPaper({
   serverDirectory,
   javaBinary,
+  javaVersion,
   compatibility,
   logPath,
   startupTimeoutMs = 180_000,
@@ -63,6 +79,7 @@ async function launchPaper({
   let stopRequested = false;
   let failure = null;
   const timers = new Set();
+  const luckPermsCompatibility = await needsLuckPermsCompatibility(serverDirectory, compatibility, javaVersion);
   const exporterVersion = compatibility.exporterVersion.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const enabledPattern = new RegExp(`\\[LookupRuntimeExporter\\] Enabling LookupRuntimeExporter v${exporterVersion}(?:\\s|$)`);
   const child = spawnProcess(
@@ -70,7 +87,7 @@ async function launchPaper({
     [
       "-Xms512M",
       "-Xmx2G",
-      "--add-modules=jdk.incubator.vector",
+      ...(luckPermsCompatibility ? ["--enable-final-field-mutation=ALL-UNNAMED"] : []),
       "-Dfile.encoding=UTF-8",
       "-Dterminal.ansi=false",
       ...launcher,
@@ -171,7 +188,7 @@ async function launchPaper({
   verifyVaultHooks(cleanOutput);
   const lines = cleanOutput.split(/\r?\n/);
   return {
-    warningCount: lines.filter((line) => /\bWARN\b/.test(line)).length,
+    warningCount: lines.filter((line) => /\bWARN\b|\bWARNING:/.test(line)).length,
     errorCount: lines.filter((line) => /\b(?:ERROR|SEVERE)\b/.test(line)).length,
   };
 }

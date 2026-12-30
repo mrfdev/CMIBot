@@ -11,6 +11,10 @@
   "paperScriptSourceSha256": "572131b124b7561e43f7fbed32e45156ec35f97224819bb9ccf7872aa5a37720",
   "cmiVaultJar": "Vault-1.7.4.jar",
   "cmiVaultSha256": "e31f192d330d86584afd53eedc99765d2232eab8c7a250ecace4cf7185bfc463",
+  "luckPermsFinalFieldMutation": {
+    "jar": "LuckPerms-Bukkit-5.5.106.jar",
+    "sha256": "e79c1e1e68dccf7b6ed76606a764eb0694041d26d337dde3bbf1ff7ca7b7e6a9"
+  },
   "javaTarget": 25,
   "javaTestTarget": 27
 }
