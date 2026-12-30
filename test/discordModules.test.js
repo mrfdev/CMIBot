@@ -885,6 +885,7 @@ test("an empty Discord search offers scoped suggestions without auditing their t
   const responses = [];
   const auditEvents = [];
   const plugin = makePlugin();
+  plugin.debugRoots = ["CMIPlugin"];
   plugin.profiles.config = {
     defaultResultLimit: 3,
     maxResultLimit: 15,

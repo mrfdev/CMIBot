@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks";
 import { MessageFlags } from "discord.js";
 import { prepareGroundedEvidence } from "../aiSafety.js";
 import { createFallbackGroundedAnswer } from "../groundedAi.js";
+import { redactIndexedEvidence } from "../redaction.js";
 import {
   lexicalSearchWithStats,
   orderMatchesForDisplay,
@@ -12,6 +13,7 @@ import { buildPinnedSourceUrl } from "../sourceLinks.js";
 import { findRelatedEntries, makeDisplayContext } from "../yamlIndex.js";
 import { DATA_CHANGED, NO_MENTIONS, PRIMARY_COMMAND_NAME } from "./constants.js";
 import { isSafeIndexedRelativePath } from "./browse.js";
+import { createExpandedYamlContextPayload } from "./expandedContext.js";
 import {
   formatCommandUnavailableMessage,
   getCommandAvailability,
@@ -44,6 +46,56 @@ function getResultLayout(canonicalSubcommand) {
   }
 }
 
+function lookupSources(config, plugin, runtimeInfo) {
+  const allowedRoots = [
+    ...(plugin.debugRoots ?? []),
+    ...(config.sharedDebugRoots ?? []).flatMap((root) => root.directories ?? []),
+  ];
+  return {
+    allowed(entry, allowIndexedLogs = false) {
+      return isSafeIndexedRelativePath(entry?.relativePath, allowedRoots, { allowIndexedLogs });
+    },
+    url(relativePath, lineNumber) {
+      return buildPinnedSourceUrl({
+        enabled: config.search.sourceLinksEnabled,
+        repositoryUrl: config.search.sourceRepositoryUrl,
+        revision: runtimeInfo?.fullRevision,
+        relativePath,
+        lineNumber,
+        allowedRoots,
+      });
+    },
+  };
+}
+
+export function createRelatedEntryPayload({ reference, plugin, config, searchCache, runtimeInfo, attachmentSizeLimit }) {
+  const { profileName, relativePath, lineNumber, yamlPath } = reference;
+  const profile = plugin.profiles[profileName];
+  const sources = lookupSources(config, plugin, runtimeInfo);
+  if (!profile || getCommandAvailability(plugin, profileName) !== "ready" || !sources.allowed(reference, true)) {
+    return null;
+  }
+  // Open the precise cached entry, even when another file has an identically named key.
+  const entry = searchCache.getEntries(plugin.id, profileName).find((candidate) =>
+    candidate.relativePath === relativePath && candidate.lineNumber === lineNumber && candidate.yamlPath === yamlPath,
+  );
+  if (!entry) return null;
+  const result = makeDisplayContext(entry, plugin.id, config.formatDisplayPath, {
+    includeIndexedYamlContext: sources.allowed(entry),
+  });
+  result.sourceUrl = sources.url(relativePath, lineNumber);
+  if (result.indexedYamlContext) {
+    return createExpandedYamlContextPayload(result, { attachmentSizeLimit });
+  }
+  result.snippet = redactIndexedEvidence(result.snippet).text.replaceAll("```", "``\u200b`");
+  const content = formatResultsMessage(yamlPath, [result], 1, 1, "", [relativePath], {
+    layout: getResultLayout(profileName),
+    profile,
+    showFileHints: profileName === "config",
+  });
+  return { content: truncateDiscordMessage(content), allowedMentions: NO_MENTIONS };
+}
+
 export async function handleSearchInteraction({
   interaction,
   subcommand,
@@ -60,6 +112,7 @@ export async function handleSearchInteraction({
   runtimeInfo,
   pagination,
   resolveRelatedReferences,
+  correction,
 }) {
   const availability = getCommandAvailability(context.plugin, canonicalSubcommand);
   if (availability !== "ready") {
@@ -77,15 +130,19 @@ export async function handleSearchInteraction({
     return;
   }
 
-  const keywordInput = interaction.options.getString("keyword", true);
-  const fileInput = interaction.options.getString("file") ?? "";
-  const mode = interaction.options.getString("mode") ?? "exact";
+  const request = correction ?? {
+    keyword: interaction.options.getString("keyword", true),
+    file: interaction.options.getString("file") ?? "",
+    mode: interaction.options.getString("mode") ?? "exact",
+    limit: interaction.options.getInteger("limit"),
+    related: interaction.options.getBoolean("related") ?? false,
+  };
+  const { keyword: keywordInput, file: fileInput, mode, related } = request;
   const profile = context.plugin.profiles[canonicalSubcommand];
   const profileDefaultLimit = profile.defaultResultLimit ?? config.search.defaultResultLimit;
   const profileMaxResultLimit = profile.maxResultLimit ?? config.search.maxResultLimit;
-  const limit = Math.min(interaction.options.getInteger("limit") ?? profileDefaultLimit, profileMaxResultLimit);
-  const related = interaction.options.getBoolean("related") ?? false;
-  const summary = interaction.options.getBoolean("summary") ?? false;
+  const limit = Math.min(request.limit ?? profileDefaultLimit, profileMaxResultLimit);
+  const summary = !correction && interaction.options.getBoolean("summary") === true;
   const canUseAi = hasRole(interaction.member, { roleIds: config.discord.aiRoleIds });
   const validation = validateQuery(keywordInput, config.security);
   const keyword = validation.normalizedQuery;
@@ -111,7 +168,7 @@ export async function handleSearchInteraction({
 
   const lookupCooldown = cooldowns.check(
     interaction.user.id,
-    `${context.plugin.id}:${canonicalSubcommand}:lookup`,
+    `${context.plugin.id}:${canonicalSubcommand}:${correction ? "correction" : "lookup"}`,
     config.security.lookupCooldownSeconds,
   );
   if (!lookupCooldown.allowed) {
@@ -229,7 +286,7 @@ export async function handleSearchInteraction({
     }
   }
 
-  if (summary) {
+  if (summary || correction) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   } else {
     await interaction.deferReply();
@@ -239,6 +296,14 @@ export async function handleSearchInteraction({
     // A reload during Discord deferral invalidates the filtered entries and the LRU.
     if (dataChanged()) return interaction.editReply(DATA_CHANGED);
     const entries = fileFilter.filteredEntries;
+    const sources = lookupSources(config, context.plugin, runtimeInfo);
+    const session = {
+      ownerId: interaction.user.id,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      pluginId: context.pluginId,
+      cacheGeneration,
+    };
     const synonyms = config.search.synonymsByPlugin?.[context.plugin.id] ?? {};
     const searchStartedAt = performance.now();
     let searchResult;
@@ -290,7 +355,9 @@ export async function handleSearchInteraction({
     const initialMatches = retainedMatches.slice(0, limit);
 
     if (!initialMatches.length) {
-      const suggestions = suggestSearchQueries(keyword, entries, { limit: 3 });
+      const suggestions = suggestSearchQueries(keyword, entries.filter((entry) => sources.allowed(entry, true)), { limit: 5 })
+        .filter((value) => validateQuery(value, config.security).ok)
+        .slice(0, 3);
       await logEvent(interaction, {
         subcommand,
         keyword,
@@ -304,74 +371,63 @@ export async function handleSearchInteraction({
         outcome: "empty",
         detectedContext: context.pluginId,
       });
-      const suggestionText = suggestions.length
-        ? `\nDid you mean: ${suggestions.map((suggestion) => `\`${sanitizeForDisplay(suggestion)}\``).join(", ")}?`
-        : "";
       if (dataChanged()) return interaction.editReply(DATA_CHANGED);
+      const buttons = pagination?.createSuggestionRow?.({
+        ...session,
+        suggestions,
+        search: { profileName: canonicalSubcommand, file: fileFilter.normalizedFilter, mode, limit, related },
+      });
+      const suggestionText = buttons
+        ? "\n**Did you mean?** Choose a correction to search privately."
+        : suggestions.length
+          ? `\nDid you mean: ${suggestions.map((suggestion) => `\`${sanitizeForDisplay(suggestion)}\``).join(", ")}?`
+          : "";
       await interaction.editReply({
         content: `No ${profile.entryLabel ?? "entries"} matched \`${sanitizeForDisplay(keyword)}\` in the \`${context.plugin.label}\` \`${canonicalSubcommand}\` profile${fileFilter.normalizedFilter ? ` with file filter \`${sanitizeForDisplay(fileFilter.normalizedFilter)}\`` : ""}.${suggestionText}`,
+        ...(buttons ? { components: [buttons] } : {}),
         allowedMentions: NO_MENTIONS,
       });
       return;
     }
 
-    const allowedSourceRoots = [
-      ...(context.plugin.debugRoots ?? []),
-      ...(config.sharedDebugRoots ?? []).flatMap((root) => root.directories ?? []),
-    ];
-    const sourceUrlFor = (relativePath, lineNumber) =>
-      buildPinnedSourceUrl({
-        enabled: config.search.sourceLinksEnabled,
-        repositoryUrl: config.search.sourceRepositoryUrl,
-        revision: runtimeInfo?.fullRevision,
-        relativePath,
-        lineNumber,
-        allowedRoots: allowedSourceRoots,
-      });
+    const isEntryAllowed = (entry, profileName) =>
+      sources.allowed(entry, true) && getCommandAvailability(context.plugin, profileName) === "ready";
     const visibleResults = retainedMatches.map((item) => {
-      const safeRelatedPath = (entry, { allowIndexedLogs = false } = {}) =>
-        isSafeIndexedRelativePath(entry?.relativePath, allowedSourceRoots, {
-          allowIndexedLogs,
-        });
       const nearbyEntries =
-        related && item.entry.sourceType !== "log" && safeRelatedPath(item.entry)
+        related && item.entry.sourceType !== "log" && sources.allowed(item.entry)
           ? findRelatedEntries(item.entry, entries)
           : [];
-      const crossProfileReferences = related && resolveRelatedReferences
+      const crossProfileReferences = related && resolveRelatedReferences && sources.allowed(item.entry, true)
         ? resolveRelatedReferences({
             context,
             sourceProfileName: canonicalSubcommand,
             sourceEntry: item.entry,
             query: keyword,
             maxReferences: Math.max(1, MAX_RELATED_REFERENCES - nearbyEntries.length),
-            isEntryAllowed(entry) {
-              return safeRelatedPath(entry, { allowIndexedLogs: true });
-            },
-          }).filter(({ entry }) => safeRelatedPath(entry, { allowIndexedLogs: true }))
+            isEntryAllowed,
+          }).filter(({ entry, profileName }) => isEntryAllowed(entry, profileName))
         : [];
       const displayContext = makeDisplayContext(
         item.entry,
         context.plugin.id,
         config.formatDisplayPath,
         {
-          includeIndexedYamlContext: isSafeIndexedRelativePath(
-            item.entry.relativePath,
-            allowedSourceRoots,
-          ),
+          includeIndexedYamlContext: sources.allowed(item.entry),
         },
       );
-      displayContext.sourceUrl = sourceUrlFor(item.entry.relativePath, item.entry.lineNumber);
+      displayContext.sourceUrl = sources.url(item.entry.relativePath, item.entry.lineNumber);
       displayContext.related = [
         ...nearbyEntries.map((entry) => ({
           ...entry,
-          sourceUrl: sourceUrlFor(item.entry.relativePath, entry.lineNumber),
+          sourceUrl: sources.url(item.entry.relativePath, entry.lineNumber),
         })),
         ...crossProfileReferences.map(({ profileName, entry }) => ({
           profileName,
+          relativePath: entry.relativePath,
           yamlPath: entry.yamlPath,
           lineNumber: entry.lineNumber,
           comments: entry.comments ?? [],
-          sourceUrl: sourceUrlFor(entry.relativePath, entry.lineNumber),
+          sourceUrl: sources.url(entry.relativePath, entry.lineNumber),
         })),
       ].slice(0, MAX_RELATED_REFERENCES);
       return displayContext;
@@ -403,13 +459,10 @@ export async function handleSearchInteraction({
     };
     const hasExpandableResults = pagination?.hasExpandableResults?.(visibleResults) ?? false;
     const responsePayload =
-      pagination && (visibleResults.length > 1 || hasExpandableResults)
+      pagination && (visibleResults.length > 1 || hasExpandableResults || visibleResults[0].related.length > 0)
         ? pagination.createSession({
-            ownerId: interaction.user.id,
-            guildId: interaction.guildId,
-            channelId: interaction.channelId,
-            pluginId: context.pluginId,
-            cacheGeneration,
+            ...session,
+            profileName: canonicalSubcommand,
             keyword,
             results: visibleResults,
             totalMentions,

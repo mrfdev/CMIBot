@@ -98,6 +98,7 @@ Support members can browse search examples, options, files, stats and versions. 
 - `mode:whole` matches complete words or phrases, so `tho` does not match `thousand`.
 - `mode:broad` includes partial matches on individual terms. Use `mode:whole` for word boundaries.
 - A complete token such as `%cmi_user_balance%`, `{amount}` or `[playername]` matches its definition first, then literal uses if there is no definition. If neither exists, the bot can suggest a nearby token with the same delimiters. Suggestions stay within the current plugin, search category and file filter.
+- If Discord shows **Did you mean?**, click a correction to search privately. The retry keeps the original plugin, category, file, mode, page size and `related` option. It leaves the original message in place and skips AI generation, even if the original lookup requested a summary.
 - `limit:1-15` controls most result lists and defaults to `DEFAULT_RESULT_LIMIT`.
 - CMI `material` supports up to 25 results and defaults to 25.
 - `file:<name>` restricts config results to a valid indexed file in the active context.
@@ -108,6 +109,7 @@ Support members can browse search examples, options, files, stats and versions. 
 - Source links point to the full commit deployed when the response was generated. A later deployment uses its new commit, while links in older Discord messages remain stable.
 - `related:true` keeps the normal matches intact and adds up to six deterministic cross-references from the active plugin context. Commands can link to matching permissions, config settings, placeholders, FAQs, tab-complete tokens, and language entries; other search profiles use the same cached relationship index. Config and language results still include their nearby same-file YAML entries first. The index never searches other plugin contexts, reads arbitrary files, calls an external service, or exposes a reference outside the configured safe roots.
 - Related references render one per line. If a search-result response reaches Discord's message limit, the formatter retains complete lines only, closes an open code fence, and never emits a partial source-link URL.
+- With `related:true`, use **Open a related entry privately** to inspect an exact match on the current page. For example, run `/lookup cmd balance related:true` in CMI and choose `cmi.command.balance` to read its permission details. YAML selections show the full block and surrounding lines.
 - `summary:true` makes the complete lookup private and requests a local evidence-grounded summary for the configured AI role. Ordinary searches never invoke AI or change their deterministic ranking.
 - Configured aliases are expanded automatically only inside the active plugin context. Direct matches for the original term remain first.
 - Discord suggests up to 25 choices from the active plugin’s indexed metadata. Each keyword passes the same validation as a submitted search. For example, select `file:Chat.yml` in CMI before typing a keyword to see only suggestions from that file. An invalid or unmatched file gives no keyword suggestions. Clear the file option to search the whole profile again.
@@ -308,7 +310,7 @@ Discord responsibilities are separated under `src/discord/`: command schema and 
 
 Keep new Discord presentation or routing behavior in the matching focused module instead of growing the central interaction handler. `npm run check` syntax-checks both top-level source files and every `src/discord/*.js` module before running the tests.
 
-When a valid lookup has no useful result, Discord and the local lookup command can offer up to three conservative “Did you mean?” alternatives. Suggestions are calculated locally from keys and YAML key paths in the already-selected plugin, profile, and optional file filter. They never use source filenames, arbitrary values, external AI, or data outside that search scope, and they do not automatically run another search.
+When a valid lookup has no useful result, Discord and the local lookup command can offer up to three conservative “Did you mean?” alternatives. Suggestions come from indexed keys and YAML paths within the selected plugin, profile and file filter. Discord checks each correction against the query rules and runs a new search only when the requester clicks a button. The first correction can run immediately. Repeated corrections share a separate cooldown of the same duration as a normal lookup and count toward both command and interaction limits.
 
 Discord autocomplete caches each profile’s metadata index and the latest file selection separately. A cache reload invalidates both. Matching follows the same filename and relative path rules as a config search. If several files share a name, choose the full path to narrow the suggestions to one file. Autocomplete never reads entry values or comments, records partial text in audit logs, or returns choices to a member, channel, or guild that fails the normal lookup access checks.
 
@@ -493,7 +495,7 @@ npm run remote:ai-status
 - `file:` only resolves against files already indexed in the active plugin profile.
 - `/lookup files` never reads from a user-supplied path or returns file contents.
 - Autocomplete fails closed for unauthorized contexts and derives choices only from safe cached metadata, never values, comments, partial-query logs, or arbitrary filesystem reads.
-- Pagination IDs are random and contain no query, user, route, or path data; sessions are bounded, expire automatically, and are invalidated by cache reloads.
+- Pagination, correction buttons and related menus share bounded sessions. Random session IDs contain no query, user, route or path data. Each click rechecks the owner, support role, guild, channel, plugin and cache generation. Sessions expire automatically. Reloads invalidate earlier results.
 - Expanded YAML is materialized only from the already-indexed in-memory snapshot, never from a user-selected path or a new filesystem read. Replies are private, attachment size is capped, non-empty credential-like values are redacted, and unsafe or credential-like paths receive no expansion control.
 - Pinned source links require a full deployed commit and a safe path beneath the active plugin or shared root; short revisions, mutable branches, private hosts, traversal, and credential-like targets produce no link.
 - A sliding-window limit follows each user across every subcommand, so switching commands cannot bypass throttling.

@@ -273,7 +273,7 @@ function formatResultSnippet(result, options) {
   return result.snippet;
 }
 
-function formatRelatedProfileName(profileName) {
+export function formatRelatedProfileName(profileName) {
   const labels = {
     command: "command",
     config: "config",

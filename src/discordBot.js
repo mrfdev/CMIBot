@@ -41,7 +41,7 @@ import {
   splitDiscordMessages,
   truncateDiscordMessage,
 } from "./discord/results.js";
-import { handleSearchInteraction } from "./discord/searchInteraction.js";
+import { createRelatedEntryPayload, handleSearchInteraction } from "./discord/searchInteraction.js";
 import {
   createSafeInteractionListener,
   reloadServicesAtomically,
@@ -280,6 +280,10 @@ export function createInteractionHandler(config, searchCache, versionService, de
   }
 
   function logEvent(interaction, payload) {
+    // Corrections can originate from a private summary. Keep even cooldown denials aggregate-only.
+    if (pagination.isSearchAction?.(interaction)) {
+      return logger.info("discord.suggestion_search", { outcome: payload.outcome });
+    }
     const request = requestMetadata.get(interaction);
     if (request && payload.outcome) {
       request.outcome = payload.outcome;
@@ -331,6 +335,91 @@ export function createInteractionHandler(config, searchCache, versionService, de
     }
   }
 
+  function isResultControl(interaction) {
+    return pagination.isPaginationButton(interaction) ||
+      pagination.isContextSelect(interaction) ||
+      pagination.isSearchAction?.(interaction);
+  }
+
+  function sharedCommandRules(channelId) {
+    const windowSeconds = config.security.commandRateWindowSeconds;
+    return [
+      { key: `channel:${channelId}`, scope: "channel", maxRequests: config.security.commandChannelRateLimit, windowSeconds },
+      { key: "global", scope: "global", maxRequests: config.security.commandGlobalRateLimit, windowSeconds },
+    ];
+  }
+
+  async function handleResultControl(interaction) {
+    const context = resolveChannelContext(interaction.channelId, config, testOverrides);
+    const access = {
+      userId: interaction.user?.id,
+      guildId: interaction.guildId,
+      channelId: interaction.channelId,
+      pluginId: context.pluginId,
+      cacheGeneration: searchCache.getGeneration?.() ?? 0,
+      hasAccess: Boolean(context.plugin && interaction.user?.id && hasInteractiveAccess(interaction)),
+    };
+    let result;
+    let payload;
+    if (pagination.isPaginationButton(interaction)) {
+      result = pagination.resolveButton(interaction.customId, access);
+      logger.info("discord.pagination_action", {
+        status: result.status,
+        action: result.action ?? "none",
+        pageNumber: result.pageNumber ?? 0,
+      });
+      if (result.status === "ok") return interaction.update(result.payload);
+    } else if (pagination.isContextSelect(interaction)) {
+      result = pagination.resolveContextSelection(interaction.customId, interaction.values?.[0], access);
+      logger.info("discord.context_expansion", {
+        status: result.status,
+        resultNumber: result.resultNumber ?? 0,
+      });
+      if (result.status === "ok") {
+        payload = createExpandedYamlContextPayload(result.result, { attachmentSizeLimit: interaction.attachmentSizeLimit });
+      }
+    } else {
+      result = pagination.resolveSearchAction(interaction, access);
+      logger.info("discord.lookup_action", { status: result.status, action: result.action ?? "none" });
+      if (result.action === "suggestion" && result.status === "ok") {
+        // A correction starts a real search and also counts against the slash command budgets.
+        const budget = rateLimiter.checkMany([
+          {
+            key: `user:${interaction.user.id}`,
+            scope: "user",
+            maxRequests: config.security.commandUserRateLimit,
+            windowSeconds: config.security.commandRateWindowSeconds,
+          },
+          ...sharedCommandRules(interaction.channelId),
+        ]);
+        if (!budget.allowed) {
+          return rejectInteractiveRequest(interaction, "component", `Too many lookups. Try again in ${budget.retryAfterSeconds}s.`);
+        }
+        return runSearch(interaction, context, result.search.profileName, result.search);
+      }
+      if (result.action === "related" && result.status === "ok") {
+        payload = createRelatedEntryPayload({
+          reference: result.reference,
+          plugin: context.plugin,
+          config,
+          searchCache,
+          runtimeInfo: dependencies.runtimeInfo,
+          attachmentSizeLimit: interaction.attachmentSizeLimit,
+        });
+      }
+    }
+    if (payload) return interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+    const content =
+      result.status === "unauthorized"
+        ? "These result controls belong to the support member who ran the lookup."
+        : result.status === "stale"
+          ? "The lookup cache changed after these results were created. Run the lookup again."
+          : result.status === "invalid-context"
+            ? "These result controls are not valid in this channel or plugin context."
+            : "These result controls expired or are no longer valid. Run the lookup again for fresh results.";
+    return rejectInteractiveRequest(interaction, "component", content);
+  }
+
   async function handleInteraction(interaction) {
     if (interaction.isAutocomplete?.()) {
       const release = await acquireInteractiveBudget(interaction, "autocomplete");
@@ -368,105 +457,11 @@ export function createInteractionHandler(config, searchCache, versionService, de
       return;
     }
 
-    if (pagination.isPaginationButton(interaction)) {
+    if (isResultControl(interaction)) {
       const release = await acquireInteractiveBudget(interaction, "component");
-      if (!release) {
-        return;
-      }
+      if (!release) return;
       try {
-        const context = resolveChannelContext(interaction.channelId, config, testOverrides);
-        const result = pagination.resolveButton(interaction.customId, {
-          userId: interaction.user?.id,
-          guildId: interaction.guildId,
-          channelId: interaction.channelId,
-          pluginId: context.pluginId,
-          cacheGeneration: searchCache.getGeneration?.() ?? 0,
-          hasAccess:
-            config.discord.allowedChannelIds.includes(interaction.channelId) &&
-            hasRole(interaction.member, { roleIds: config.discord.allowedRoleIds }),
-        });
-        logger.info("discord.pagination_action", {
-          status: result.status,
-          action: result.action ?? "none",
-          pageNumber: result.pageNumber ?? 0,
-        });
-
-        if (result.status === "ok") {
-          await interaction.update(result.payload);
-          return;
-        }
-
-        const content =
-          result.status === "unauthorized"
-            ? "These result controls belong to the support member who ran the lookup."
-            : result.status === "stale"
-              ? "The lookup cache changed after these results were created. Run the lookup again."
-              : result.status === "invalid-context"
-                ? "These result controls are not valid in this channel or plugin context."
-                : "These result controls expired. Run the lookup again for fresh results.";
-        await interaction.reply({
-          content,
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: NO_MENTIONS,
-        });
-      } finally {
-        release();
-      }
-      return;
-    }
-
-    if (pagination.isContextSelect(interaction)) {
-      const release = await acquireInteractiveBudget(interaction, "component");
-      if (!release) {
-        return;
-      }
-      try {
-        const context = resolveChannelContext(interaction.channelId, config, testOverrides);
-        const result = pagination.resolveContextSelection(
-          interaction.customId,
-          interaction.values?.[0],
-          {
-            userId: interaction.user?.id,
-            guildId: interaction.guildId,
-            channelId: interaction.channelId,
-            pluginId: context.pluginId,
-            cacheGeneration: searchCache.getGeneration?.() ?? 0,
-            hasAccess:
-              config.discord.allowedChannelIds.includes(interaction.channelId) &&
-              hasRole(interaction.member, { roleIds: config.discord.allowedRoleIds }),
-          },
-        );
-        logger.info("discord.context_expansion", {
-          status: result.status,
-          resultNumber: result.resultNumber ?? 0,
-        });
-
-        if (result.status === "ok") {
-          const payload = createExpandedYamlContextPayload(result.result, {
-            attachmentSizeLimit: interaction.attachmentSizeLimit,
-          });
-          if (payload) {
-            await interaction.reply({
-              ...payload,
-              flags: MessageFlags.Ephemeral,
-            });
-            return;
-          }
-        }
-
-        const content =
-          result.status === "unauthorized"
-            ? "These context controls belong to the support member who ran the lookup."
-            : result.status === "stale"
-              ? "The lookup cache changed after these results were created. Run the lookup again."
-              : result.status === "invalid-context"
-                ? "These context controls are not valid in this channel or plugin context."
-                : "These context controls expired or are no longer valid. Run the lookup again for fresh results.";
-        await interaction.reply({
-          content,
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: NO_MENTIONS,
-        });
+        await handleResultControl(interaction);
       } finally {
         release();
       }
@@ -955,20 +950,7 @@ export function createInteractionHandler(config, searchCache, versionService, de
       return;
     }
 
-    const sharedRateLimit = rateLimiter.checkMany([
-      {
-        key: `channel:${interaction.channelId}`,
-        scope: "channel",
-        maxRequests: config.security.commandChannelRateLimit,
-        windowSeconds: config.security.commandRateWindowSeconds,
-      },
-      {
-        key: "global",
-        scope: "global",
-        maxRequests: config.security.commandGlobalRateLimit,
-        windowSeconds: config.security.commandRateWindowSeconds,
-      },
-    ]);
+    const sharedRateLimit = rateLimiter.checkMany(sharedCommandRules(interaction.channelId));
     if (!sharedRateLimit.allowed) {
       const isChannelLimit = sharedRateLimit.scope === "channel";
       await logRateLimitEvent(
@@ -1297,10 +1279,15 @@ export function createInteractionHandler(config, searchCache, versionService, de
       return;
     }
 
-    await handleSearchInteraction({
+    await runSearch(interaction, context, subcommand);
+  }
+
+  function runSearch(interaction, context, subcommand, correction) {
+    return handleSearchInteraction({
       interaction,
       subcommand,
-      canonicalSubcommand,
+      canonicalSubcommand: resolveCanonicalSubcommand(subcommand),
+      correction,
       context,
       config,
       searchCache,
@@ -1335,11 +1322,7 @@ export function createInteractionHandler(config, searchCache, versionService, de
       return;
     }
 
-    if (
-      isHelpSelection(interaction) ||
-      pagination.isPaginationButton(interaction) ||
-      pagination.isContextSelect(interaction)
-    ) {
+    if (isHelpSelection(interaction) || isResultControl(interaction)) {
       await handleInteraction(interaction);
       return;
     }

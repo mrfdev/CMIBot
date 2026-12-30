@@ -82,8 +82,9 @@ function searchOptions(config, plugin, canSummarize) {
     lines.push(`Materials accept 1–${MATERIAL_MAX_RESULT_LIMIT} results per page and default to ${limit}.`);
   }
   lines.push(
+    "Click a **Did you mean?** button to retry privately with the same filters and no AI summary.",
     "`related:true` adds matching references across supported profiles. Nearby YAML entries appear first.",
-    "Use the selector on a YAML result to open the full block privately.",
+    "Choose a related entry to open it privately. The YAML menu shows the full block and surrounding lines.",
   );
   if (canSummarize) {
     lines.push("`summary:true` makes the whole search private and requests a local AI summary.");

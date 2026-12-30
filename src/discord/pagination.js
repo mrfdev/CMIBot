@@ -1,6 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { NO_MENTIONS } from "./constants.js";
-import { DISCORD_MESSAGE_LIMIT, formatResultsMessage, truncateDiscordMessage } from "./results.js";
+import {
+  DISCORD_MESSAGE_LIMIT,
+  formatRelatedProfileName,
+  formatResultsMessage,
+  truncateDiscordMessage,
+} from "./results.js";
 
 const CUSTOM_ID_PREFIX = "lookup-page:";
 const CONTEXT_CUSTOM_ID_PREFIX = "lookup-context:";
@@ -8,6 +13,9 @@ const SESSION_ID_PATTERN = /^[a-z0-9_-]{8,32}$/i;
 const CUSTOM_ID_PATTERN = /^lookup-page:([a-z0-9_-]{8,32}):(prev|next)$/i;
 const CONTEXT_CUSTOM_ID_PATTERN = /^lookup-context:([a-z0-9_-]{8,32})$/i;
 const CONTEXT_SELECTION_PATTERN = /^(?:0|[1-9]\d{0,2})$/;
+const SUGGESTION_PATTERN = /^lookup-suggest:([a-z0-9_-]{8,32}):([0-2])$/i;
+const RELATED_PATTERN = /^lookup-related:([a-z0-9_-]{8,32})$/i;
+const MAX_SELECT_OPTIONS = 25;
 
 function clampInteger(value, minimum, maximum, fallback) {
   const parsed = Number(value);
@@ -34,6 +42,14 @@ function parseContextCustomId(customId) {
   return match ? { sessionId: match[1] } : null;
 }
 
+function parseSearchAction(interaction) {
+  if (typeof interaction.customId !== "string") return null;
+  const suggestion = interaction.isButton?.() && interaction.customId.match(SUGGESTION_PATTERN);
+  if (suggestion) return { action: "suggestion", sessionId: suggestion[1], index: Number(suggestion[2]) };
+  const related = interaction.isStringSelectMenu?.() && interaction.customId.match(RELATED_PATTERN);
+  return related ? { action: "related", sessionId: related[1] } : null;
+}
+
 function sanitizeSelectText(value, fallback, maximumLength = 100) {
   const sanitized = String(value ?? "")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
@@ -41,7 +57,13 @@ function sanitizeSelectText(value, fallback, maximumLength = 100) {
     .replaceAll("@", "@\u200b")
     .replace(/\s+/g, " ")
     .trim();
-  return (sanitized || fallback).slice(0, maximumLength);
+  const text = sanitized || fallback;
+  if (text.length <= maximumLength) return text;
+  // Keep the leaf of long YAML paths and avoid splitting a Unicode character at either cut.
+  const tail = Math.floor(maximumLength / 3);
+  const left = text.slice(0, maximumLength - tail - 1).replace(/[\uD800-\uDBFF]$/, "");
+  const right = text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, "");
+  return `${left}…${right}`;
 }
 
 function hasIndexedYamlContext(result) {
@@ -94,7 +116,7 @@ function buildContextRow(session, pageResults, startIndex) {
         `Result ${resultIndex + 1}`,
       ),
     }];
-  }).slice(0, 25);
+  }).slice(0, MAX_SELECT_OPTIONS);
 
   if (!options.length) {
     return null;
@@ -113,10 +135,60 @@ function buildContextRow(session, pageResults, startIndex) {
   };
 }
 
+function relatedChoices(session, start, end, limit = MAX_SELECT_OPTIONS) {
+  const choices = new Map();
+  const seen = new Set();
+  for (let index = start; index < end; index += 1) {
+    const result = session.results[index];
+    for (const [offset, entry] of (result.related ?? []).entries()) {
+      const profileName = entry.profileName ?? session.profileName;
+      const relativePath = entry.relativePath ?? result.relativePath;
+      if (!profileName || !relativePath || !entry.yamlPath) continue;
+      const identity = JSON.stringify([profileName, relativePath, entry.lineNumber, entry.yamlPath]);
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      // Absolute result indexes make selections from another page invalid.
+      choices.set(`${index}:${offset}`, {
+        profileName, relativePath, lineNumber: entry.lineNumber, yamlPath: entry.yamlPath,
+        source: result.yamlPath, resultNumber: index + 1,
+      });
+      if (choices.size === limit) return choices;
+    }
+  }
+  return choices;
+}
+
+function buildRelatedRow(session) {
+  const { start, end } = session.pages[session.pageIndex];
+  const choices = relatedChoices(session, start, end);
+  if (!choices.size) return null;
+  const options = Array.from(choices, ([value, entry]) => {
+    const category = formatRelatedProfileName(entry.profileName);
+    const detail = /\.ya?ml$/i.test(entry.relativePath)
+      ? `${entry.relativePath.split("/").slice(1).join("/")} · line ${entry.lineNumber}`
+      : entry.source;
+    return {
+      value,
+      label: sanitizeSelectText(`${category} · ${entry.yamlPath}`, "Related entry"),
+      description: sanitizeSelectText(`Result ${entry.resultNumber} · ${detail}`, "Related entry"),
+    };
+  });
+  return {
+    type: 1,
+    components: [{
+      type: 3,
+      custom_id: `lookup-related:${session.id}`,
+      placeholder: "Open a related entry privately",
+      options,
+    }],
+  };
+}
+
 function buildComponents(session, pageResults, startIndex) {
   return [
     buildPaginationRow(session),
     buildContextRow(session, pageResults, startIndex),
+    buildRelatedRow(session),
   ].filter(Boolean);
 }
 
@@ -150,9 +222,12 @@ function planPages(session, pageSize) {
     let end = Math.min(start + pageSize, count);
     // Reserve room for the widest possible page count. Only an individual
     // oversized result may be trimmed, never a later result on the same page.
-    const fits = (to) => formatPage(
-      session, start, to, pages.length + 1, start === 0 && to === count ? 1 : count,
-    ).length <= DISCORD_MESSAGE_LIMIT;
+    const fits = (to) => {
+      const choices = relatedChoices(session, start, to, MAX_SELECT_OPTIONS + 1);
+      if (choices.size > MAX_SELECT_OPTIONS) return false;
+      const totalPages = start === 0 && to === count ? 1 : count;
+      return formatPage(session, start, to, pages.length + 1, totalPages).length <= DISCORD_MESSAGE_LIMIT;
+    };
     if (end > start + 1 && !fits(end)) {
       let low = start + 1;
       let high = end - 1;
@@ -206,20 +281,49 @@ export function createResultPagination(settings = {}, dependencies = {}) {
     throw new Error("Could not allocate a pagination session.");
   }
 
-  function createSession(input) {
+  function startSession(input) {
     const timestamp = Number(now());
     pruneExpired(timestamp);
-
-    const results = [...(input.results ?? [])].slice(0, maxResults);
-    const pageSize = clampInteger(input.pageSize, 1, 25, 3);
-    const id = allocateSessionId();
-    const session = {
-      id,
+    return {
+      id: allocateSessionId(),
       ownerId: String(input.ownerId),
       guildId: String(input.guildId),
       channelId: String(input.channelId),
       pluginId: String(input.pluginId),
       cacheGeneration: Number(input.cacheGeneration) || 0,
+      expiresAt: timestamp + ttlMs,
+    };
+  }
+
+  function remember(session) {
+    while (sessions.size >= maxSessions) {
+      sessions.delete(sessions.keys().next().value);
+    }
+    sessions.set(session.id, session);
+  }
+
+  function createSuggestionRow(input) {
+    const suggestions = input.suggestions.slice(0, 3);
+    if (!suggestions.length) return null;
+    const session = { ...startSession(input), suggestions, search: { ...input.search } };
+    remember(session);
+    return {
+      type: 1,
+      components: suggestions.map((label, index) => ({
+        type: 2,
+        style: index === 0 ? 1 : 2,
+        custom_id: `lookup-suggest:${session.id}:${index}`,
+        label: sanitizeSelectText(label, "Try this suggestion", 80),
+      })),
+    };
+  }
+
+  function createSession(input) {
+    const results = [...(input.results ?? [])].slice(0, maxResults);
+    const pageSize = clampInteger(input.pageSize, 1, MAX_SELECT_OPTIONS, 3);
+    const session = {
+      ...startSession(input),
+      profileName: input.profileName,
       keyword: String(input.keyword),
       results,
       totalMentions: Number(input.totalMentions) || results.length,
@@ -228,24 +332,20 @@ export function createResultPagination(settings = {}, dependencies = {}) {
       allMatchedFiles: [...(input.allMatchedFiles ?? [])],
       options: { ...(input.options ?? {}) },
       pageIndex: 0,
-      expiresAt: timestamp + ttlMs,
     };
     session.pages = planPages(session, pageSize);
     session.totalPages = session.pages.length;
     const payload = renderSession(session);
     if (!payload.components.length) return { sessionId: null, payload };
-    while (sessions.size >= maxSessions) {
-      sessions.delete(sessions.keys().next().value);
-    }
-    sessions.set(id, session);
-    return { sessionId: id, payload };
+    remember(session);
+    return { sessionId: session.id, payload };
   }
 
-  function resolveSession(sessionId, context) {
+  function resolveSession(sessionId, context, forSuggestion = false) {
     const timestamp = Number(now());
     pruneExpired(timestamp);
     const session = sessions.get(sessionId);
-    if (!session) {
+    if (!session || Boolean(session.suggestions) !== forSuggestion) {
       return { status: "expired" };
     }
     if (String(context.userId) !== session.ownerId || !context.hasAccess) {
@@ -264,6 +364,26 @@ export function createResultPagination(settings = {}, dependencies = {}) {
     }
 
     return { status: "ok", session };
+  }
+
+  function resolveSearchAction(interaction, context) {
+    const parsed = parseSearchAction(interaction);
+    if (!parsed) return { status: "ignored" };
+    const { action, sessionId } = parsed;
+    const resolved = resolveSession(sessionId, context, action === "suggestion");
+    if (resolved.status !== "ok") return resolved;
+    const { session } = resolved;
+    if (action === "suggestion") {
+      const keyword = session.suggestions[parsed.index];
+      if (!keyword) return { status: "invalid-selection" };
+      return { status: "ok", action, search: { ...session.search, keyword } };
+    }
+    const { start, end } = session.pages[session.pageIndex];
+    const values = interaction.values;
+    const reference = Array.isArray(values) && values.length === 1
+      ? relatedChoices(session, start, end).get(values[0])
+      : null;
+    return reference ? { status: "ok", action, reference } : { status: "invalid-selection" };
   }
 
   function resolveButton(customId, context) {
@@ -327,6 +447,11 @@ export function createResultPagination(settings = {}, dependencies = {}) {
 
   return {
     createSession,
+    createSuggestionRow,
+    resolveSearchAction,
+    isSearchAction(interaction) {
+      return Boolean(parseSearchAction(interaction));
+    },
     resolveButton,
     resolveContextSelection,
     isPaginationButton(interaction) {

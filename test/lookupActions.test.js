@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { ActionRowBuilder, MessageFlags } from "discord.js";
+import { loadConfig } from "../src/config.js";
+import { createInteractionHandler } from "../src/discordBot.js";
+import {
+  extractEntriesFromCommentLogText,
+  extractEntriesFromDelimitedText,
+  extractEntriesFromPermissionListText,
+} from "../src/logIndex.js";
+import { lexicalSearchWithStats } from "../src/search.js";
+import { extractEntriesFromText } from "../src/yamlIndex.js";
+
+async function setup(t) {
+  const config = loadConfig();
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lookup-actions-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  config.workspaceRoot = root;
+  config.ai.enabled = true;
+  Object.assign(config.discord, {
+    guildId: "guild", allowedChannelIds: ["support", "other"], testChannelIds: [],
+    pluginChannelIds: { cmi: ["support", "other"] },
+    allowedRoleIds: ["helper"], aiRoleIds: ["helper"], adminRoleIds: [],
+  });
+  Object.assign(config.search, { sourceLinksEnabled: true, sourceRepositoryUrl: "https://github.com/example/lookups" });
+  Object.assign(config.security, {
+    queryAllowlist: [], queryBlocklist: [], queryMinLength: 2, queryMaxLength: 80,
+    auditLogPath: "logs/audit.jsonl", lookupCooldownSeconds: 30,
+    commandUserRateLimit: 10, commandChannelRateLimit: 30, commandGlobalRateLimit: 100,
+    interactionUserRateLimit: 20, interactionChannelRateLimit: 100, interactionGlobalRateLimit: 200,
+  });
+  const entries = {
+    command: extractEntriesFromDelimitedText("/cmi balance (playerName) - Check balance", "CMIPlugin/data/commands.log"),
+    permission: extractEntriesFromPermissionListText("cmi.command.balance - Read money balance", "CMIPlugin/data/permissions.log"),
+    placeholder: extractEntriesFromCommentLogText("# Current balance\n%cmi_user_balance%", "CMIPlugin/data/placeholders.log"),
+    config: [
+      ...extractEntriesFromText("Chat:\n  Teleport: true\n  Sound: chime", "CMIPlugin/CMI/Chat.yml"),
+      ...extractEntriesFromText("Chat:\n  Teleport: false\n  Sound: wrong-file", "CMIPlugin/CMI/Other.yml"),
+      ...extractEntriesFromText("BalanceFormat: decimal\nPassword: dummy-sensitive-value", "CMIPlugin/CMI/config.yml"),
+      ...extractEntriesFromText("BalanceSecret: hidden", "CMIPlugin/private/token.yml"),
+    ],
+  };
+  let generation = 1;
+  const searches = [];
+  const cache = {
+    getEntries: (_plugin, profile) => entries[profile] ?? [],
+    getGeneration: () => generation,
+    search(plugin, profile, query, options) {
+      searches.push({ plugin, profile, query, ...options });
+      return { result: lexicalSearchWithStats(query, options.entries, options) };
+    },
+  };
+  const events = [];
+  const handler = createInteractionHandler(config, cache, {}, {
+    runtimeInfo: { fullRevision: "a".repeat(40) },
+    logger: { info: (event, data) => events.push({ event, data }), warn() {}, error: (event) => assert.fail(event) },
+    loadAiModule: () => assert.fail("Controls must never invoke AI"),
+  });
+
+  async function send(command, options, component, overrides = {}) {
+    const replies = [];
+    let visibility;
+    await handler({
+      user: { id: "requester" }, member: { roles: { cache: [{ id: "helper" }] } },
+      guildId: "guild", channelId: "support",
+      isChatInputCommand: () => Boolean(command),
+      isButton: () => component?.type === 2,
+      isStringSelectMenu: () => component?.type === 3,
+      customId: component?.custom_id,
+      commandName: command ? "lookup" : undefined,
+      options: command ? {
+        getSubcommand: () => command,
+        getString: (name) => options[name] ?? null,
+        getInteger: (name) => options[name] ?? null,
+        getBoolean: (name) => options[name] ?? null,
+      } : undefined,
+      deferReply: (payload) => { visibility = payload?.flags; },
+      reply: (payload) => replies.push(payload),
+      editReply: (payload) => replies.push(payload),
+      ...overrides,
+    });
+    assert.equal(replies.length, 1);
+    const [reply] = replies;
+    assert.deepEqual(reply.allowedMentions, { parse: [] });
+    if (component || options.summary) assert.equal(reply.flags ?? visibility, MessageFlags.Ephemeral);
+    assert.ok(reply.content.length <= 2000);
+    const controls = (reply.components ?? []).flatMap((row) => ActionRowBuilder.from(row).toJSON().components);
+    return {
+      content: reply.content,
+      suggestions: controls.filter((item) => item.custom_id.startsWith("lookup-suggest:")),
+      related: controls.find((item) => item.custom_id.startsWith("lookup-related:")),
+      controls,
+    };
+  }
+  return {
+    config, entries, searches, events,
+    audit: () => fs.readFile(path.join(root, "logs/audit.jsonl"), "utf8"),
+    reload: () => { generation += 1; },
+    lookup: (command, options) => send(command, options),
+    click: (component, overrides) => send(null, {}, component, overrides),
+  };
+}
+
+test("clicking a correction immediately retries the same scoped search privately, including nearby YAML", async (t) => {
+  const { lookup, click, searches, audit, events } = await setup(t);
+  const initial = await lookup("config", {
+    keyword: "teleprot", mode: "whole", file: "Chat.yml", limit: 1, related: true, summary: true,
+  });
+  assert.match(initial.content, /Did you mean/);
+  const [button] = initial.suggestions;
+  assert.equal(button.label, "Teleport");
+  assert.doesNotMatch(button.custom_id, /Teleport|Chat\.yml|requester/);
+  assert.equal(searches.length, 1);
+
+  const corrected = await click(button);
+  assert.equal(searches.length, 2);
+  assert.equal(searches[1].query, "Teleport");
+  assert.equal(searches[1].mode, "whole");
+  assert.equal(searches[1].fileFilter, "Chat.yml");
+  assert.ok(searches[1].entries.every((entry) => entry.relativePath.endsWith("/Chat.yml")));
+  assert.match(corrected.content, /Teleport: true/);
+  assert.doesNotMatch(corrected.content, /wrong-file|Local grounded summary/);
+  const item = corrected.related.options.find((option) => option.label.includes("Chat.Sound"));
+  const opened = await click(corrected.related, { values: [item.value] });
+  assert.match(opened.content, /Sound: chime/);
+  assert.doesNotMatch(opened.content, /wrong-file/);
+
+  assert.match((await click(button)).content, /Please wait/);
+  assert.equal(searches.length, 2);
+  assert.doesNotMatch(await audit(), /teleprot|Teleport|Chat\.yml/);
+  assert.doesNotMatch(JSON.stringify(events), /teleprot|Teleport|Chat\.yml/);
+});
+
+test("one command links directly to the indexed permission, config and placeholder without searching again", async (t) => {
+  const { lookup, click, searches, entries } = await setup(t);
+  const { related, content } = await lookup("cmd", { keyword: "balance", related: true });
+  assert.ok(related);
+  assert.doesNotMatch(content + JSON.stringify(related), /BalanceSecret|token\.yml|dummy-sensitive-value/);
+  const expected = [
+    ["cmi.command.balance", /Read money balance/],
+    ["BalanceFormat", /BalanceFormat: decimal/],
+    ["%cmi_user_balance%", /Current balance/],
+  ];
+  for (const [label, snippet] of expected) {
+    const item = related.options.find((option) => option.label.includes(label));
+    const reply = await click(related, { values: [item.value] });
+    assert.match(reply.content, snippet);
+    assert.match(reply.content, /github\.com\/example\/lookups\/blob\/a{40}\//);
+    assert.doesNotMatch(reply.content, /dummy-sensitive-value/);
+  }
+  assert.equal(searches.length, 1);
+  entries.permission = [];
+  const missing = await click(related, { values: [related.options[0].value] });
+  assert.match(missing.content, /no longer valid/);
+});
+
+test("both controls recheck the owner, guild, channel, access and data generation", async (t) => {
+  const { lookup, click, reload, searches } = await setup(t);
+  const { suggestions } = await lookup("placeholder", { keyword: "%cmi_user_balnace%" });
+  assert.equal(suggestions[0].label, "%cmi_user_balance%");
+  const { related } = await lookup("command", { keyword: "balance", related: true });
+  for (const control of [suggestions[0], related]) {
+    const values = control.options ? [control.options[0].value] : undefined;
+    for (const overrides of [
+      { user: { id: "another-user" } },
+      { member: { roles: { cache: [] } } },
+      { channelId: "other" },
+      { guildId: "other" },
+    ]) {
+      const denied = await click(control, { values, ...overrides });
+      assert.match(denied.content, /belong|not valid/);
+    }
+  }
+  reload();
+  assert.match((await click(related, { values: [related.options[0].value] })).content, /cache changed/);
+  assert.match((await click(suggestions[0])).content, /cache changed/);
+  assert.equal(searches.length, 2);
+});
+
+test("corrections respect command and interaction budgets before starting another search", async (t) => {
+  const { config, lookup, click, searches } = await setup(t);
+  config.security.commandUserRateLimit = 1;
+  config.security.interactionUserRateLimit = 1;
+  const { suggestions } = await lookup("placeholder", { keyword: "%cmi_user_balnace%" });
+  assert.match((await click(suggestions[0])).content, /Too many lookups/);
+  assert.match((await click(suggestions[0])).content, /controls too quickly/);
+  assert.equal(searches.length, 1);
+});
+
+test("blocked corrections, unsafe paths and ordinary results do not gain controls", async (t) => {
+  const { config, lookup } = await setup(t);
+  config.security.queryBlocklist = ["teleport"];
+  config.security.lookupCooldownSeconds = 0;
+  assert.deepEqual((await lookup("config", { keyword: "teleprot" })).suggestions, []);
+  assert.deepEqual((await lookup("config", { keyword: "BalanceSecrett", file: "token.yml" })).suggestions, []);
+  assert.deepEqual((await lookup("command", { keyword: "balance" })).controls, []);
+});

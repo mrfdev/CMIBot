@@ -149,6 +149,88 @@ test("a single result can expose context without adding pagination buttons", () 
   assert.doesNotMatch(session.payload.content, /Page 1\/1/);
 });
 
+test("correction buttons resolve only their own stored options and expire like result pages", () => {
+  let now = 0;
+  const pagination = createResultPagination(
+    { paginationTtlMs: 1000 },
+    { now: () => now, createSessionId: () => "suggestionSession01" },
+  );
+  const search = { profileName: "config", file: "Chat.yml", mode: "whole", limit: 2, related: true };
+  const row = pagination.createSuggestionRow({
+    ownerId: "owner-user", guildId: "guild-one", channelId: "channel-one", pluginId: "cmi", cacheGeneration: 7,
+    search, suggestions: ["Teleport", "TeleportDelay"],
+  });
+  assert.deepEqual(row.components.map((button) => button.label), ["Teleport", "TeleportDelay"]);
+  const button = { isButton: () => true, customId: row.components[1].custom_id };
+  assert.doesNotMatch(button.customId, /Teleport|Chat|owner-user|cmi/i);
+  assert.equal(pagination.isSearchAction(button), true);
+  const resolve = (overrides) => pagination.resolveSearchAction(button, validContext(overrides));
+  assert.equal(resolve({ userId: "other" }).status, "unauthorized");
+  assert.equal(resolve({ hasAccess: false }).status, "unauthorized");
+  assert.equal(resolve({ channelId: "other" }).status, "invalid-context");
+  assert.equal(resolve({ guildId: "other" }).status, "invalid-context");
+  assert.equal(resolve({ pluginId: "jobs" }).status, "invalid-context");
+  assert.deepEqual(resolve().search, { ...search, keyword: "TeleportDelay" });
+  const missing = { ...button, customId: button.customId.replace(/:1$/, ":2") };
+  assert.equal(pagination.resolveSearchAction(missing, validContext()).status, "invalid-selection");
+  const id = button.customId.split(":")[1];
+  assert.notEqual(pagination.resolveButton(`lookup-page:${id}:next`, validContext()).status, "ok");
+  now += 1000;
+  assert.equal(resolve().status, "expired");
+});
+
+test("related menus expose only current-page references, bounded to 25 unique choices", () => {
+  const pagination = createResultPagination({}, { createSessionId: () => "relatedSession01" });
+  const results = makeResults(5);
+  for (const [index, result] of results.entries()) {
+    result.related = Array.from({ length: 6 }, (_, number) => ({
+      profileName: "permission", relativePath: "CMIPlugin/data/permissions.log",
+      yamlPath: `p${index}${number}`, lineNumber: 1 + index * 6 + number,
+    }));
+  }
+  const { payload } = makeSession(pagination, { results, pageSize: 5, profileName: "config" });
+  const menu = payload.components.at(-1).components[0];
+  assert.equal(menu.options.length, 24);
+  assert.doesNotMatch(JSON.stringify(menu), /CMIPlugin|permissions\.log|owner-user|private query/);
+  const select = (values) => pagination.resolveSearchAction({
+    isStringSelectMenu: () => true, customId: menu.custom_id, values,
+  }, validContext());
+  const choice = menu.options[0].value;
+  assert.equal(select([choice]).reference.yamlPath, "p00");
+  assert.equal(select([choice, choice]).status, "invalid-selection");
+  assert.equal(select(["../../secret"]).status, "invalid-selection");
+  const next = pagination.resolveButton(payload.components[0].components[2].custom_id, validContext());
+  assert.equal(next.payload.components.at(-1).components[0].options.length, 6);
+  assert.equal(select([choice]).status, "invalid-selection");
+  assert.equal(select([next.payload.components.at(-1).components[0].options[0].value]).reference.yamlPath, "p40");
+});
+
+test("related menu labels distinguish long paths and repeated keys in different files", () => {
+  const pagination = createResultPagination();
+  const [result] = makeResults(1);
+  const prefix = "Long.Path.".repeat(15);
+  const target = { profileName: "config", relativePath: "CMIPlugin/Chat.yml", yamlPath: prefix + "Color", lineNumber: 8 };
+  result.related = [
+    target,
+    { ...target },
+    { ...target, relativePath: "CMIPlugin/Messages.yml" },
+    { ...target, yamlPath: prefix + "Shadow" },
+  ];
+  const { payload } = makeSession(pagination, { results: [result] });
+  const menu = payload.components.at(-1).components[0];
+  assert.equal(menu.options.length, 3);
+  assert.ok(menu.options.every(({ label }) => label.length <= 100 && label.includes("…")));
+  assert.match(menu.options[0].label, /Color$/);
+  assert.match(menu.options[0].description, /Chat\.yml/);
+  assert.match(menu.options[1].description, /Messages\.yml/);
+  assert.match(menu.options[2].label, /Shadow$/);
+  const selection = pagination.resolveSearchAction({
+    isStringSelectMenu: () => true, customId: menu.custom_id, values: [menu.options[1].value],
+  }, validContext());
+  assert.equal(selection.reference.relativePath, "CMIPlugin/Messages.yml");
+  assert.equal(selection.reference.yamlPath, target.yamlPath);
+});
+
 test("pagination invalidates changed contexts, cache generations, and expired sessions", () => {
   let now = 1_000;
   let sequence = 0;
