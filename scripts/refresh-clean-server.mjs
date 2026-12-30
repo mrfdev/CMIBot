@@ -22,7 +22,7 @@ import {
   resolveJavaTool,
   runtimeServerPaths,
 } from "./runtime-compatibility.mjs";
-import { runPaperSmoke } from "./smoke-paper-runtime.mjs";
+import { checkPaperEula, runPaperSmoke } from "./smoke-paper-runtime.mjs";
 import { writeVersionCatalog } from "./version-catalog.mjs";
 import { verifyServer } from "./verify-paper-compatibility.mjs";
 
@@ -85,7 +85,6 @@ async function sanitizeClone() {
     await fs.rm(path.join(serverDirectory, entry), { recursive: true, force: true });
   }
 
-  await fs.writeFile(path.join(serverDirectory, "eula.txt"), "eula=true\n", "utf8");
   const statePath = path.join(serverDirectory, "paperscript", "state.json");
   if (await pathExists(statePath)) {
     const state = JSON.parse(await fs.readFile(statePath, "utf8"));
@@ -312,6 +311,7 @@ async function main() {
       return;
     }
   }
+  await checkPaperEula(templateDirectory);
   const javaBinary = await resolveJavaTool(compatibility, {
     feature: compatibility.javaTestTarget,
     tool: "java",
@@ -347,7 +347,7 @@ async function main() {
         `${compatibility.paperChannel} with ${javaBinary} (${javaVersion.version}, ${javaVersion.vendor})...`,
     );
     await runPaperSmoke({
-      serverDirectory, javaBinary, compatibility, exporterTimeoutMs,
+      serverDirectory, javaBinary, javaVersion, compatibility, exporterTimeoutMs,
       logPath: path.join(serversRoot, "refresh-last.log"),
     });
     await validateGeneratedData();

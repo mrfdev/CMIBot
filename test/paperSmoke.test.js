@@ -6,11 +6,13 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { runPaperSmoke } from "../scripts/smoke-paper-runtime.mjs";
+import { needsMacNameTable } from "../scripts/paper-launcher.mjs";
 
 async function smokeFixture(t, mode) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cmibot-paper-smoke-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const logPath = path.join(directory, "smoke.log");
+  await fs.writeFile(path.join(directory, "eula.txt"), "# Previously configured by operator\neula=true\n");
   const cmiVaultJar = "Vault-1.7.4.jar";
   const vault = path.join(directory, "companions", cmiVaultJar);
   const config = path.join(directory, "plugins/CMI/config.yml");
@@ -27,7 +29,10 @@ async function smokeFixture(t, mode) {
     if (mode === "stuck-shutdown") process.on("SIGTERM", () => {});
     if (mode !== "stuck-startup") {
       console.log("[INFO]: [LookupRuntimeExporter] " + (mode === "load-only" ? "Loading server plugin" : "Enabling") + " LookupRuntimeExporter v2.3.4");
-      if (mode === "unrelated") console.log("[ERROR]: Unrelated diagnostic");
+      if (mode === "unrelated") {
+        console.log("[WARN]: Unrelated warning");
+        console.log("[ERROR]: Unrelated diagnostic");
+      }
       if (mode === "missing-hook") console.log("[WARN]: [BottledExp] Neither PEX nor Vault found, BottledExp will not work properly!");
       if (mode === "fresh") {
         const config = "plugins/CMI/config.yml";
@@ -80,8 +85,49 @@ async function smokeFixture(t, mode) {
 
 test("Paper smoke requires a completed export from the manifest version and preserves unrelated diagnostics", { timeout: 5_000 }, async (t) => {
   const { options, readLog } = await smokeFixture(t, "unrelated");
-  assert.deepEqual(await runPaperSmoke(options), { warningCount: 0, errorCount: 1 });
+  assert.deepEqual(await runPaperSmoke(options), { warningCount: 1, errorCount: 1 });
+  assert.match(await readLog(), /Unrelated warning/);
   assert.match(await readLog(), /command received: lookupexport[\s\S]*LOOKUP_EXPORT_COMPLETE[\s\S]*command received: stop/);
+});
+
+test("Paper uses the existing EULA file without a command-line override", async (t) => {
+  const { options, args } = await smokeFixture(t, "success");
+  const file = path.join(options.serverDirectory, "eula.txt");
+  const original = await fs.readFile(file, "utf8");
+  await runPaperSmoke(options);
+  assert.ok(args().every((arg) => !arg.includes("com.mojang.eula.agree")));
+  assert.ok(args().includes("-jar"));
+  assert.ok(args().every((arg) => !arg.startsWith("-Dos.")));
+  assert.equal(await fs.readFile(file, "utf8"), original);
+});
+
+test("the macOS name fix is limited to Paper 26.3 on macOS 27 with the affected OSHI bundle", () => {
+  const mac = { osName: "Mac OS X", osVersion: "27.2.1" };
+  const metadata = "Main-Class: io.papermc.paperclip.Main\r\n\nsha\tcom.github.oshi:oshi-core:6.9.0\tpath.jar\n";
+  assert.equal(needsMacNameTable("26.3", mac, metadata), true);
+  assert.equal(needsMacNameTable("26.3", { ...mac, osVersion: "27.0" }, metadata), true);
+  for (const osVersion of ["26.7", "28.1", "270.2", undefined]) {
+    assert.equal(needsMacNameTable("26.3", { ...mac, osVersion }, metadata), false);
+  }
+  assert.equal(needsMacNameTable("26.3", { ...mac, osName: "Linux" }, metadata), false);
+  assert.equal(needsMacNameTable("26.4", mac, metadata), false);
+  assert.equal(needsMacNameTable("26.3", mac, metadata.replace("6.9.0", "7.3.2")), false);
+  assert.equal(needsMacNameTable("26.3", mac, metadata.replace("paperclip.Main", "another.Main")), false);
+});
+
+test("missing or disabled EULA settings stop the test before launching or writing config", async (t) => {
+  const { options, args, config } = await smokeFixture(t, "success");
+  const file = path.join(options.serverDirectory, "eula.txt");
+  await fs.unlink(file);
+  await assert.rejects(runPaperSmoke(options), /eula\.txt/);
+  await assert.rejects(fs.access(file), { code: "ENOENT" });
+  for (const text of ["# eula=true\neula=false\n", "eula=true\neula=false\n"]) {
+    await fs.writeFile(file, text);
+    await assert.rejects(runPaperSmoke(options), /eula\.txt/);
+    assert.equal(await fs.readFile(file, "utf8"), text);
+  }
+  assert.equal(args(), undefined);
+  await assert.rejects(fs.access(config), { code: "ENOENT" });
 });
 
 test("Paper loads only the pinned Vault companion and preserves generated CMI defaults", async (t) => {

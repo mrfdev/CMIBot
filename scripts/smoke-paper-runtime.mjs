@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyVaultHooks, verifyVaultJar, withCmiEconomy } from "./cmi-vault.mjs";
+import { withPaperLauncher } from "./paper-launcher.mjs";
 import {
   assertJavaFeature,
   javaProcessEnvironment,
@@ -23,9 +24,21 @@ function stripAnsi(value) {
   return value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "");
 }
 
+export async function checkPaperEula(serverDirectory) {
+  const file = path.join(serverDirectory, "eula.txt");
+  if (!(await fs.lstat(file)).isFile()) throw new Error("Paper requires a regular eula.txt file.");
+  const settings = (await fs.readFile(file, "utf8")).split(/\r?\n/).filter((line) => /^\s*eula\b/.test(line));
+  if (settings.length !== 1 || !/^\s*eula\s*=\s*true\s*$/i.test(settings[0])) {
+    throw new Error("Paper requires an existing eula.txt with eula=true. Review the template before starting.");
+  }
+}
+
 export async function runPaperSmoke(options) {
+  await checkPaperEula(options.serverDirectory);
   const vaultJar = await verifyVaultJar(options.serverDirectory, options.compatibility);
-  return withCmiEconomy(options.serverDirectory, () => launchPaper(options, vaultJar));
+  return withPaperLauncher(options, (launcher) =>
+    withCmiEconomy(options.serverDirectory, () => launchPaper(options, vaultJar, launcher)),
+  );
 }
 
 async function launchPaper({
@@ -40,7 +53,7 @@ async function launchPaper({
   settleDelayMs = 2_000,
   spawnProcess = spawn,
   writeOutput = (text) => process.stdout.write(text),
-}, vaultJar) {
+}, vaultJar, launcher) {
   const output = [];
   let outputTail = "";
   let ready = false;
@@ -59,10 +72,8 @@ async function launchPaper({
       "-Xmx2G",
       "--add-modules=jdk.incubator.vector",
       "-Dfile.encoding=UTF-8",
-      "-Dcom.mojang.eula.agree=true",
       "-Dterminal.ansi=false",
-      "-jar",
-      compatibility.paperJar,
+      ...launcher,
       "--nogui",
       "--add-plugin", vaultJar,
     ],
@@ -183,7 +194,7 @@ async function main() {
   const javaVersion = await assertJavaFeature(javaBinary, expectedFeature);
   console.log(`[smoke] ${javaBinary} (${javaVersion.version}, ${javaVersion.vendor})`);
   const logPath = path.join(workspaceRoot, "servers", `smoke-${label}-last.log`);
-  const { warningCount, errorCount } = await runPaperSmoke({ serverDirectory, javaBinary, compatibility, logPath });
+  const { warningCount, errorCount } = await runPaperSmoke({ serverDirectory, javaBinary, javaVersion, compatibility, logPath });
   console.log(
     `[smoke] Java ${expectedFeature}: ready, exporter ${compatibility.exporterVersion} completed, clean shutdown; ` +
       `${warningCount} warning line(s), ${errorCount} error line(s).`,

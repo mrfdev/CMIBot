@@ -124,6 +124,8 @@ export async function readJavaFeature(javaTool, environment = process.env) {
     feature,
     version,
     vendor,
+    osName: output.match(/^\s*os\.name\s*=\s*(.+)$/m)?.[1]?.trim(),
+    osVersion: output.match(/^\s*os\.version\s*=\s*(\S+)/m)?.[1],
     output: output.trim(),
   };
 }

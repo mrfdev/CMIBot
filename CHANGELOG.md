@@ -4,6 +4,7 @@ This file records material LookupBot changes by ship date. User-facing examples 
 
 ## 2026-12-30
 
+- Preserve the test template's EULA file and supply the missing macOS 27 name to Paper 26.3 during clean refreshes and smoke tests.
 - Load the verified CMI-Vault companion on the Paper test server. Check CMI economy and LuckPerms permissions during refreshes and keep the original CMI economy setting in lookup results.
 - Choose **Refine search** on a lookup to edit the keyword and filters privately. The original message stays in place, and the new results show the active filters on every page.
 - When a lookup has no matches, retry privately with a broader search, another category or all config files. The bot checks for matches before offering each option.

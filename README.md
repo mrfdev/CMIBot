@@ -234,7 +234,7 @@ npm run refresh:data
 The refresh script performs these steps:
 
 1. Moves the existing `servers/Paper-26.3` to a temporary backup.
-2. Clones `_template-Paper-26.3` into a new disposable working server, including its `companions/` inventory.
+2. Clones `_template-Paper-26.3` into a new disposable working server, including its existing `eula.txt` and `companions/` inventory.
 3. Removes generated plugin, world, log, and Paper config state from the clone only.
 4. Runs Paperclip's documented patch-only mode in the clone so the exact pinned Paper API and runtime libraries are present without starting the template.
 5. Builds `LookupRuntimeExporter` with JDK 25 against the API coordinate in `runtime-exporter/compatibility.json`, verifies Java 25 class bytecode, and places the jar in the disposable clone only.
@@ -298,6 +298,7 @@ TryMePlugin/data/
 data/versions.json
 runtime-exporter/
 |- compatibility.json
+`- launcher/MacPaper.java
 scripts/
 src/
 `- discord/
@@ -397,6 +398,10 @@ The maintenance scripts discover installed Oracle JDKs on every invocation using
 Run `npm run check` for the full Node.js test suite, documentation drift, and offline Paper compatibility checks, followed by `npm run check:paper` and `npm run smoke:java27` for live build verification and the installed Paper integration test. The bot and its automated unit tests are Node.js, not JVM applications; the Java verification covers clean exporter compilation, metadata export, and test-server startup/shutdown, not interactive player behavior.
 
 Each smoke command requires Paper readiness, the manifest's exporter version, a completed `lookupexport`, and a successful shutdown. Startup, export, and shutdown have separate deadlines; a hung shutdown is terminated. The log retains plugin warnings and errors for review, including optional-integration warnings that do not prevent export.
+
+The operator manages `eula.txt` in the test template. The refresh copies it unchanged. Startup requires an existing `eula=true` setting and stops if the file is absent or disabled. The runner never writes the setting or passes [Paper's EULA override](https://docs.papermc.io/paper/reference/system-properties/#commojangeulaagree).
+
+On macOS 27, Paper 26.3 bundles OSHI 6.9.0, whose version table lacks the [Golden Gate name](https://support.apple.com/en-us/109033). The test runner compiles a temporary Java 25 launcher with the installed Oracle compiler. It runs the original Paperclip entry point on Oracle JDK 27 and gives OSHI a copy of the table with the missing name added. Paper and OSHI JARs, the reported OS version and logging settings stay unchanged. Other systems and bundles use the standard launch. Remove the workaround once the maintained Paper release includes [OSHI's upstream fix](https://github.com/oshi/oshi/pull/3358).
 
 `npm run check` performs syntax plus offline compatibility drift validation. `npm run check:paper` additionally contacts Paper's official Fill API and fails if the pinned build is no longer the latest stable 26.3 build.
 

@@ -19,6 +19,7 @@
 - Use the shared resolver in `scripts/runtime-compatibility.mjs`, which discovers each installed JDK via `/usr/libexec/java_home -F -v 25` or `-F -v 27`. Never store patch-specific JDK homes. Explicit installed selections use `ONE_MB_BUILD_JAVA_HOME` and `ONE_MB_TEST_JAVA_HOME` and must pass the same major/vendor validation.
 - Do not download JDKs or fall back to another major/vendor. Do not bypass validation with individual Java binaries, ambient shell Java, or JVM/compiler environment flags.
 - Use `npm run build:exporter` for a clean exporter build; `npm run refresh:data` also builds cleanly before running Oracle JDK 27. Verify with `npm run check`, `npm run check:paper`, and `npm run smoke:java27`. Report actual compiler/test paths, versions, Oracle vendor, and Java 25 bytecode.
+- Preserve the operator's `eula.txt` during refreshes. The macOS 27 launcher for Paper 26.3 and OSHI 6.9.0 uses the same Oracle JDK 25 compiler and Oracle JDK 27 runtime. Verify startup logs and unchanged JARs when changing this workaround.
 - The bot's unit tests run on Node.js. Paper integration checks cover startup, metadata export, and shutdown; do not claim interactive gameplay coverage.
 
 ### Issue tracker
