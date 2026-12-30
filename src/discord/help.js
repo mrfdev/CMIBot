@@ -73,8 +73,9 @@ function searchOptions(config, plugin, canSummarize) {
   }
 
   lines.push("", "**Refine results**");
+  lines.push("Choose **Refine search** on a lookup to edit its keyword and filters. Only you see the new results. Follow-ups skip AI summaries.");
   if (getCommandAvailability(plugin, "config") === "ready") {
-    lines.push("`file:` limits a config search to one indexed file. Pick a name from autocomplete.");
+    lines.push("`file:` limits a config search to one indexed file. Clear the filename in **Refine search** to search all config files.");
   }
   lines.push(`\`limit:\` sets the maximum results per page (1–${MAX_RESULT_LIMIT}, default ${config.search.defaultResultLimit}).`);
   if (getCommandAvailability(plugin, "material") === "ready") {

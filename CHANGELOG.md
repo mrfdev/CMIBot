@@ -4,11 +4,11 @@ This file records material LookupBot changes by ship date. User-facing examples 
 
 ## 2026-12-30
 
+- Choose **Refine search** on a lookup to edit the keyword and filters privately. The original message stays in place, and the new results show the active filters on every page.
 - When a lookup has no matches, retry privately with a broader search, another category or all config files. The bot checks for matches before offering each option.
 - Click a spelling suggestion to retry a lookup privately with the same filters.
 - Use the `related:true` menu to open an exact permission, config setting, placeholder or other reference privately from the current page.
 - Check README and Discord help examples offline after data refreshes and before deployment. Report the plugin and example when a lookup is invalid or returns no matches.
-
 - Keep the admin alert reminder window across restarts. Changed updates and failures still alert immediately.
 - Check official LuckPerms Bukkit, Residence and PlaceholderAPI releases during daily maintenance, alongside verified plugin downloads. Test updates on stable Paper 26.3 before rollout.
 

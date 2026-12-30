@@ -6,6 +6,12 @@ export const DISCORD_MESSAGE_LIMIT = 2000;
 const DEFAULT_MESSAGE_BATCH_LIMIT = 8;
 const TRIM_NOTICE = "_(Trimmed to fit Discord message limits.)_";
 
+// Leave space for matches, filters and retry guidance even with a high query limit.
+export function formatSearchKeyword(keyword) {
+  const text = sanitizeForDisplay(keyword);
+  return text.length <= 256 ? text : `${text.slice(0, 255).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
 function pluralize(count, singular, plural = `${singular}s`) {
   return count === 1 ? singular : plural;
 }
@@ -327,7 +333,7 @@ function formatPaginationFooter(pagination, totalMentions) {
 
 function formatMaterialResultsMessage(keyword, results, totalMentions, options) {
   const mentionLabel = pluralize(totalMentions, "mention");
-  const safeKeyword = sanitizeForDisplay(keyword);
+  const safeKeyword = formatSearchKeyword(keyword);
   const header = `### Found [${totalMentions}] ${mentionLabel} in the NMS material list for \`${safeKeyword}\``;
   const values = results
     .map((result) => {
@@ -396,7 +402,7 @@ export function formatResultsMessage(
     }
   }
 
-  const safeKeyword = sanitizeForDisplay(keyword);
+  const safeKeyword = formatSearchKeyword(keyword);
   const fileHint = options.showFileHints === false ? "" : formatFileList(allMatchedFiles, options);
   const profileReference = getReferenceLabel(options.profile);
   const header =

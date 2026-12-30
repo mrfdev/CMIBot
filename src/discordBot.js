@@ -33,6 +33,7 @@ import {
 } from "./discord/aiInteraction.js";
 import { createExpandedYamlContextPayload } from "./discord/expandedContext.js";
 import { createResultPagination } from "./discord/pagination.js";
+import { createRefinementModal, readRefinement } from "./discord/refineSearch.js";
 import {
   enforceDiscordMessageBatch,
   formatLangStatsOnlyMessage,
@@ -381,7 +382,24 @@ export function createInteractionHandler(config, searchCache, versionService, de
     } else {
       result = pagination.resolveSearchAction(interaction, access);
       logger.info("discord.lookup_action", { status: result.status, action: result.action ?? "none" });
-      if (result.action === "suggestion" && result.status === "ok") {
+      if (result.status === "invalid-form") {
+        return rejectInteractiveRequest(interaction, "component", "This form is no longer valid. Choose **Refine search** again on the original lookup.");
+      }
+      if (result.status === "ok" && (result.action === "refine" || result.action === "submit")) {
+        const { profileName } = result.search;
+        const profile = context.plugin.profiles[profileName];
+        if (!profile || getCommandAvailability(context.plugin, profileName) !== "ready") {
+          return rejectInteractiveRequest(interaction, "component", "This search category is no longer available.");
+        }
+        if (result.action === "refine") {
+          return interaction.showModal(createRefinementModal(result.formId, result.search, context.plugin, config));
+        }
+        result.search = readRefinement(interaction.fields, profileName, profile.maxResultLimit ?? config.search.maxResultLimit);
+        if (!result.search) {
+          return rejectInteractiveRequest(interaction, "component", "Those filters are invalid. Open Refine search and try again.");
+        }
+      }
+      if (result.search && result.status === "ok") {
         // A retry starts a real search and also counts against the slash command budgets.
         const budget = rateLimiter.checkMany([
           {

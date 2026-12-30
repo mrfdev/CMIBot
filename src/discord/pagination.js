@@ -15,6 +15,8 @@ const CONTEXT_CUSTOM_ID_PATTERN = /^lookup-context:([a-z0-9_-]{8,32})$/i;
 const CONTEXT_SELECTION_PATTERN = /^(?:0|[1-9]\d{0,2})$/;
 const SUGGESTION_PATTERN = /^lookup-suggest:([a-z0-9_-]{8,32}):([0-4])$/i;
 const RELATED_PATTERN = /^lookup-related:([a-z0-9_-]{8,32})$/i;
+const REFINE_PATTERN = /^lookup-refine:([a-z0-9_-]{8,32})$/i;
+const SUBMIT_PATTERN = /^lookup-submit:([a-z0-9_-]{8,32}):[a-z0-9_-]{16}$/i;
 const MAX_SELECT_OPTIONS = 25;
 
 function clampInteger(value, minimum, maximum, fallback) {
@@ -44,6 +46,10 @@ function parseContextCustomId(customId) {
 
 function parseSearchAction(interaction) {
   if (typeof interaction.customId !== "string") return null;
+  const refine = interaction.isButton?.() && interaction.customId.match(REFINE_PATTERN);
+  if (refine) return { action: "refine", sessionId: refine[1] };
+  const submit = interaction.isModalSubmit?.() && interaction.customId.match(SUBMIT_PATTERN);
+  if (submit) return { action: "submit", sessionId: submit[1] };
   const suggestion = interaction.isButton?.() && interaction.customId.match(SUGGESTION_PATTERN);
   if (suggestion) return { action: "suggestion", sessionId: suggestion[1], index: Number(suggestion[2]) };
   const related = interaction.isStringSelectMenu?.() && interaction.customId.match(RELATED_PATTERN);
@@ -184,11 +190,18 @@ function buildRelatedRow(session) {
   };
 }
 
+function refineButton(session) {
+  return { type: 2, style: 2, custom_id: `lookup-refine:${session.id}`, label: "Refine search" };
+}
+
 function buildComponents(session, pageResults, startIndex) {
+  const navigation = buildPaginationRow(session);
+  if (session.search && navigation) navigation.components.push(refineButton(session));
   return [
-    buildPaginationRow(session),
+    navigation,
     buildContextRow(session, pageResults, startIndex),
     buildRelatedRow(session),
+    session.search && !navigation && { type: 1, components: [refineButton(session)] },
   ].filter(Boolean);
 }
 
@@ -203,7 +216,7 @@ function formatPage(session, startIndex, endIndex, pageNumber, totalPages) {
       availableResultCount: session.results.length,
     };
   }
-  return formatResultsMessage(
+  const message = formatResultsMessage(
     session.keyword,
     session.results.slice(startIndex, endIndex),
     session.totalMentions,
@@ -212,6 +225,7 @@ function formatPage(session, startIndex, endIndex, pageNumber, totalPages) {
     session.allMatchedFiles,
     formatOptions,
   );
+  return formatOptions.filters ? `${formatOptions.filters}\n${message}` : message;
 }
 
 function planPages(session, pageSize) {
@@ -291,6 +305,7 @@ export function createResultPagination(settings = {}, dependencies = {}) {
       channelId: String(input.channelId),
       pluginId: String(input.pluginId),
       cacheGeneration: Number(input.cacheGeneration) || 0,
+      search: input.search?.keyword ? { ...input.search } : undefined,
       expiresAt: timestamp + ttlMs,
     };
   }
@@ -302,23 +317,24 @@ export function createResultPagination(settings = {}, dependencies = {}) {
     sessions.set(session.id, session);
   }
 
-  function createSuggestionRow(input) {
+  function createSuggestionRows(input) {
     const choices = [
       ...input.suggestions.slice(0, 3).map((keyword) => ({ label: keyword, search: { ...input.search, keyword } })),
       ...(input.alternatives ?? []).slice(0, 2),
     ];
-    if (!choices.length) return null;
+    if (!choices.length && !input.search?.keyword) return [];
     const session = { ...startSession(input), suggestions: choices.map(({ search }) => ({ ...search })) };
     remember(session);
-    return {
-      type: 1,
-      components: choices.map(({ label }, index) => ({
-        type: 2,
-        style: index === 0 ? 1 : 2,
-        custom_id: `lookup-suggest:${session.id}:${index}`,
-        label: sanitizeSelectText(label, "Try this suggestion", 80),
-      })),
-    };
+    const buttons = choices.map(({ label }, index) => ({
+      type: 2,
+      style: index === 0 ? 1 : 2,
+      custom_id: `lookup-suggest:${session.id}:${index}`,
+      label: sanitizeSelectText(label, "Try this suggestion", 80),
+    }));
+    if (session.search) buttons.push(refineButton(session));
+    const rows = [{ type: 1, components: buttons.slice(0, 5) }];
+    if (buttons.length > 5) rows.push({ type: 1, components: buttons.slice(5) });
+    return rows;
   }
 
   function createSession(input) {
@@ -344,11 +360,11 @@ export function createResultPagination(settings = {}, dependencies = {}) {
     return { sessionId: session.id, payload };
   }
 
-  function resolveSession(sessionId, context, forSuggestion = false) {
+  function resolveSession(sessionId, context, required = "results") {
     const timestamp = Number(now());
     pruneExpired(timestamp);
     const session = sessions.get(sessionId);
-    if (!session || Boolean(session.suggestions) !== forSuggestion) {
+    if (!session?.[required]) {
       return { status: "expired" };
     }
     if (String(context.userId) !== session.ownerId || !context.hasAccess) {
@@ -373,9 +389,19 @@ export function createResultPagination(settings = {}, dependencies = {}) {
     const parsed = parseSearchAction(interaction);
     if (!parsed) return { status: "ignored" };
     const { action, sessionId } = parsed;
-    const resolved = resolveSession(sessionId, context, action === "suggestion");
+    const required = action === "suggestion" ? "suggestions" : action === "related" ? "results" : "search";
+    const resolved = resolveSession(sessionId, context, required);
     if (resolved.status !== "ok") return resolved;
     const { session } = resolved;
+    if (action === "refine") {
+      session.formId = `lookup-submit:${session.id}:${createDefaultSessionId()}`;
+      return { status: "ok", action, formId: session.formId, search: { ...session.search } };
+    }
+    if (action === "submit") {
+      if (session.formId !== interaction.customId) return { status: "invalid-form", action };
+      delete session.formId;
+      return { status: "ok", action, search: { ...session.search } };
+    }
     if (action === "suggestion") {
       const search = session.suggestions[parsed.index];
       if (!search) return { status: "invalid-selection" };
@@ -450,7 +476,7 @@ export function createResultPagination(settings = {}, dependencies = {}) {
 
   return {
     createSession,
-    createSuggestionRow,
+    createSuggestionRows,
     resolveSearchAction,
     isSearchAction(interaction) {
       return Boolean(parseSearchAction(interaction));
@@ -464,9 +490,6 @@ export function createResultPagination(settings = {}, dependencies = {}) {
       return Boolean(
         interaction?.isStringSelectMenu?.() && parseContextCustomId(interaction.customId),
       );
-    },
-    hasExpandableResults(results) {
-      return (results ?? []).some(hasIndexedYamlContext);
     },
     getMaxResults() {
       return maxResults;

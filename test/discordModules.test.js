@@ -857,7 +857,8 @@ test("Discord search only offers safe YAML from the same cache generation", asyn
   }
 
   const safe = await runSearch("CMIPlugin/CMI/config.yml", "safeContext01");
-  assert.equal(safe.response.components.length, 1);
+  assert.equal(safe.response.components.length, 2);
+  assert.equal(safe.response.components[1].components[0].label, "Refine search");
   assert.equal(safe.response.components[0].components[0].type, 3);
   assert.match(safe.response.components[0].components[0].custom_id, /^lookup-context:/);
 

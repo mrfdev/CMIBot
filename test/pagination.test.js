@@ -156,7 +156,7 @@ test("correction buttons resolve only their own stored options and expire like r
     { now: () => now, createSessionId: () => "suggestionSession01" },
   );
   const search = { profileName: "config", file: "Chat.yml", mode: "whole", limit: 2, related: true };
-  const row = pagination.createSuggestionRow({
+  const [row] = pagination.createSuggestionRows({
     ownerId: "owner-user", guildId: "guild-one", channelId: "channel-one", pluginId: "cmi", cacheGeneration: 7,
     search, suggestions: ["Teleport", "TeleportDelay"],
   });
@@ -177,6 +177,45 @@ test("correction buttons resolve only their own stored options and expire like r
   assert.notEqual(pagination.resolveButton(`lookup-page:${id}:next`, validContext()).status, "ok");
   now += 1000;
   assert.equal(resolve().status, "expired");
+});
+
+test("refinement keeps its original expiry and context across pages and an open form", () => {
+  let now = 0;
+  const pagination = createResultPagination({ paginationTtlMs: 1000 }, { now: () => now });
+  const search = { profileName: "config", keyword: "Setting", file: "config.yml", mode: "exact", limit: 2, related: false };
+  const { payload } = makeSession(pagination, { search, options: { filters: "Current filters" } });
+  const [navigation] = payload.components;
+  const next = pagination.resolveButton(navigation.components[2].custom_id, validContext());
+  assert.match(next.payload.content, /Current filters/);
+  const button = next.payload.components[0].components.find((item) => item.label === "Refine search");
+  const open = { isButton: () => true, customId: button.custom_id };
+  now = 999;
+  const form = pagination.resolveSearchAction(open, validContext());
+  assert.deepEqual(form.search, search);
+  const submission = { isModalSubmit: () => true, customId: form.formId };
+  assert.equal(pagination.resolveSearchAction(submission, validContext({ pluginId: "jobs" })).status, "invalid-context");
+  now = 1000;
+  assert.equal(pagination.resolveSearchAction(submission, validContext()).status, "expired");
+  assert.equal(pagination.resolveSearchAction(open, validContext()).status, "expired");
+});
+
+test("a full set of retry choices leaves room for a separate refinement button", () => {
+  const pagination = createResultPagination();
+  const search = { profileName: "config", keyword: "slwo", file: "Chat.yml", mode: "exact", limit: 2, related: false };
+  const rows = pagination.createSuggestionRows({
+    ownerId: "owner-user", guildId: "guild-one", channelId: "channel-one", pluginId: "cmi", cacheGeneration: 7,
+    search, suggestions: ["Slow", "SlowMode", "SlowChat"],
+    alternatives: [
+      { label: "Search all config files", search: { ...search, file: "" } },
+      { label: "Try broad search", search: { ...search, mode: "broad" } },
+    ],
+  });
+  assert.deepEqual(rows.map((row) => row.components.length), [5, 1]);
+  const button = rows[1].components[0];
+  assert.equal(button.label, "Refine search");
+  assert.deepEqual(pagination.resolveSearchAction({
+    isButton: () => true, customId: button.custom_id,
+  }, validContext()).search, search);
 });
 
 test("related menus expose only current-page references, bounded to 25 unique choices", () => {

@@ -14,12 +14,13 @@ import { findRelatedEntries, makeDisplayContext } from "../yamlIndex.js";
 import { DATA_CHANGED, NO_MENTIONS, PRIMARY_COMMAND_NAME } from "./constants.js";
 import { isSafeIndexedRelativePath } from "./browse.js";
 import { createExpandedYamlContextPayload } from "./expandedContext.js";
+import { formatSearchFilters } from "./refineSearch.js";
 import {
   formatCommandUnavailableMessage,
   getCommandAvailability,
   hasRole,
 } from "./context.js";
-import { formatResultsMessage, truncateDiscordMessage } from "./results.js";
+import { formatResultsMessage, formatSearchKeyword, truncateDiscordMessage } from "./results.js";
 
 const MAX_RELATED_REFERENCES = 6;
 
@@ -115,12 +116,13 @@ function findSearchAlternatives({ search, entries, sources, synonyms, plugin, se
   return alternatives;
 }
 
-function noMatchHint(suggestions, alternatives, buttons) {
-  if (!buttons && suggestions.length) {
+function noMatchHint(suggestions, alternatives, components) {
+  if (!components.length && suggestions.length) {
     return `Did you mean: ${suggestions.map((value) => `\`${sanitizeForDisplay(value)}\``).join(", ")}?`;
   }
-  if (!buttons) {
-    return `Try a shorter keyword or open \`/${PRIMARY_COMMAND_NAME} help\` for examples.`;
+  if (!suggestions.length && !alternatives.length) {
+    const tip = components.length ? "Use **Refine search** to shorten your keyword" : "Try a shorter keyword";
+    return `${tip} or open \`/${PRIMARY_COMMAND_NAME} help\` for examples.`;
   }
   if (!suggestions.length) return "Choose a search below to see matches privately.";
   return alternatives.length
@@ -260,7 +262,12 @@ export async function handleSearchInteraction({
         : `${context.plugin.label} ${canonicalSubcommand}`,
   });
 
-  if (!fileFilter.ok) {
+  const sources = lookupSources(config, context.plugin, runtimeInfo);
+  const entries = retry ? sources.safeEntries(fileFilter.filteredEntries) : fileFilter.filteredEntries;
+  if (!fileFilter.ok || (retry && fileInput && !entries.length)) {
+    const reason = retry
+      ? "Choose an indexed config file from `/lookup files` or clear the file field to search all config files."
+      : fileFilter.reason;
     await logEvent(interaction, {
       subcommand,
       keyword,
@@ -269,11 +276,11 @@ export async function handleSearchInteraction({
       related,
       summary,
       outcome: "rejected",
-      reason: fileFilter.reason,
+      reason,
       detectedContext: context.pluginId,
     });
     await interaction.reply({
-      content: fileFilter.reason,
+      content: reason,
       flags: MessageFlags.Ephemeral,
       allowedMentions: NO_MENTIONS,
     });
@@ -355,8 +362,6 @@ export async function handleSearchInteraction({
   try {
     // A reload during Discord deferral invalidates the filtered entries and the LRU.
     if (dataChanged()) return interaction.editReply(DATA_CHANGED);
-    const sources = lookupSources(config, context.plugin, runtimeInfo);
-    const entries = retry ? sources.safeEntries(fileFilter.filteredEntries) : fileFilter.filteredEntries;
     const session = {
       ownerId: interaction.user.id,
       guildId: interaction.guildId,
@@ -414,11 +419,15 @@ export async function handleSearchInteraction({
       pagination?.getMaxResults?.() ?? config.search.paginationMaxResults ?? 100,
     );
     const initialMatches = retainedMatches.slice(0, limit);
+    const search = {
+      profileName: canonicalSubcommand, keyword, file: fileFilter.normalizedFilter, mode, limit, related,
+      refined: retry?.refined === true,
+    };
+    const filters = search.refined ? formatSearchFilters(search, context.plugin) : "";
 
     if (!initialMatches.length) {
       const safeEntries = retry ? entries : sources.safeEntries(entries);
-      const search = { profileName: canonicalSubcommand, keyword, file: fileFilter.normalizedFilter, mode, limit, related };
-      const alternatives = pagination?.createSuggestionRow
+      const alternatives = pagination?.createSuggestionRows
         ? findSearchAlternatives({ search, entries: safeEntries, sources, synonyms, plugin: context.plugin, searchCache })
         : [];
       // An existing name in another category or file is stronger evidence than a spelling guess.
@@ -445,18 +454,22 @@ export async function handleSearchInteraction({
         detectedContext: context.pluginId,
       });
       if (dataChanged()) return interaction.editReply(DATA_CHANGED);
-      const buttons = pagination?.createSuggestionRow?.({
+      const components = pagination?.createSuggestionRows?.({
         ...session,
         suggestions,
-        search,
+        search: safeEntries.length ? search : undefined,
         alternatives,
-      });
+      }) ?? [];
       const fileHint = search.file ? ` in \`${sanitizeForDisplay(search.file)}\`` : "";
-      const category = `\`${context.plugin.label}\` \`${canonicalSubcommand}\``;
-      const hint = noMatchHint(suggestions, alternatives, buttons);
+      const location = filters ? "" : `${fileHint} (\`${context.plugin.label}\` \`${canonicalSubcommand}\`)`;
+      const hint = noMatchHint(suggestions, alternatives, components);
       await interaction.editReply({
-        content: `No ${profile.entryLabel ?? "entries"} matched \`${sanitizeForDisplay(keyword)}\`${fileHint} (${category}).\n${hint}`,
-        ...(buttons ? { components: [buttons] } : {}),
+        content: [
+          filters,
+          `No ${profile.entryLabel ?? "entries"} matched \`${formatSearchKeyword(keyword)}\`${location}.`,
+          hint,
+        ].filter(Boolean).join("\n"),
+        ...(components.length ? { components } : {}),
         allowedMentions: NO_MENTIONS,
       });
       return;
@@ -525,15 +538,17 @@ export async function handleSearchInteraction({
     const allMatchedFiles = searchResult.matchedFiles;
     const formatOptions = {
       profile,
+      filters,
       preferShortPath: canonicalSubcommand === "language",
       showFileHints: canonicalSubcommand === "config",
       layout: getResultLayout(canonicalSubcommand),
     };
-    const hasExpandableResults = pagination?.hasExpandableResults?.(visibleResults) ?? false;
+    const canRefine = visibleResults.some((result) => sources.allowed(result, true));
     const responsePayload =
-      pagination && (visibleResults.length > 1 || hasExpandableResults || visibleResults[0].related.length > 0)
+      pagination && (canRefine || visibleResults.length > 1)
         ? pagination.createSession({
             ...session,
+            search: canRefine ? search : undefined,
             profileName: canonicalSubcommand,
             keyword,
             results: visibleResults,
