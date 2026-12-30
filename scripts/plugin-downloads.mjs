@@ -7,12 +7,18 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecommendedPaper, ZRIPS_PAPER_VERSION } from "../src/paperPolicy.js";
 import { comparePluginRelease, PLACEHOLDER_DEV } from "../src/versionComparison.js";
 import { createVersionService } from "../src/versionCatalog.js";
-import { describeFailure, upstreamFailureCode } from "../src/upstreamResilience.js";
+import { describeFailure, upstreamFailureCode, UpstreamHttpError } from "../src/upstreamResilience.js";
+import { readBoundedResponseBytes, readBoundedResponseJson } from "../src/upstreamResponse.js";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
 import { readRuntimeCompatibility, runtimeServerPaths } from "./runtime-compatibility.mjs";
 import { readPluginMetadata } from "./version-catalog.mjs";
 
 const MAX_JAR_BYTES = 32 * 1024 * 1024;
+const publicSources = new Map([
+  ["luckperms", "https://metadata.luckperms.net/data/all"],
+  ["placeholderapi", "https://ci.extendedclip.com/job/PlaceholderAPI/lastSuccessfulBuild/api/json"],
+  ["residence", "https://zrips.net/Residence/"],
+]);
 const supported = new Map(PLUGIN_DEFINITIONS.map(({ id, pluginName }) => [id, pluginName]));
 supported.set("luckperms", "LuckPerms");
 supported.set("placeholderapi", "PlaceholderAPI");
@@ -51,40 +57,44 @@ async function readCandidate(file, temp, plugin, installed, originFor) {
     const bytes = Buffer.alloc(before.size);
     const { bytesRead } = await handle.read(bytes);
     if (bytesRead !== bytes.length) throw new Error();
-    await fs.writeFile(temp, bytes, { mode: 0o600 });
-    const metadata = await readPluginMetadata(temp, { strict: true });
-    const { name, version, main } = metadata;
-    const papi = plugin.id === "placeholderapi";
-    const dev = papi && version.match(PLACEHOLDER_DEV);
-    if (name !== installed.name || main !== installed.main || !main ||
-        !(numeric.test(version) || (dev && numeric.test(dev[1]) && dev[2].length <= 8))) throw new Error();
-    if (!papi && comparePluginRelease(plugin, { version }) >= 0) return null;
     const source = originFor(file);
-    const jenkins = source?.hostname === "ci.extendedclip.com" &&
-      source.pathname.match(/^\/job\/PlaceholderAPI\/([1-9]\d{0,7})\/artifact\/build\/libs\/PlaceholderAPI-([^/]+)\.jar$/);
-    const build = papi ? Number(dev?.[2] || (jenkins?.[2] === version && jenkins[1])) : undefined;
-    if (papi && !build) throw new Error();
-    if (comparePluginRelease(plugin, { version, build }) >= 0) return null;
     const after = await fs.lstat(file);
     if (before.ino !== after.ino || before.dev !== after.dev || before.ctimeMs !== after.ctimeMs ||
         before.size !== after.size || !after.isFile()) throw new Error();
 
-    const unzip = (...args) => execFileSync("unzip", [...args, temp], commandOptions).toString();
-    const sizes = unzip("-Z", "-t").match(/^(\d+) files?, (\d+) bytes uncompressed/);
-    if (!sizes || Number(sizes[1]) > 20000 || Number(sizes[2]) > 128 * 1024 * 1024) throw new Error();
-    const entries = unzip("-Z1").trimEnd().split(/\r?\n/);
-    if (entries.length !== Number(sizes[1]) || new Set(entries).size !== entries.length ||
-        entries.some((entry) => /(^\/|\\|(?:^|\/)\.\.?(?:\/|$)|^paper-plugin\.yml$)/i.test(entry)) ||
-        !entries.includes(main.replaceAll(".", "/") + ".class")) throw new Error();
-    unzip("-tqq");
-
-    const prefix = plugin.id === "luckperms" ? "LuckPerms-Bukkit-" :
-      plugin.pluginName + (plugin.jar.startsWith(plugin.pluginName + "-") ? "-" : "");
-    const jar = papi ? `PlaceholderAPI-${dev ? dev[1] + "-DEV" : version}-build-${build}.jar` : `${prefix}${version}.jar`;
-    return { id: plugin.id, plugin, version, build, jar, sha256: sha256(bytes), bytes, source };
+    return inspectCandidate(bytes, temp, plugin, installed, source);
   } finally {
     await handle.close();
   }
+}
+
+async function inspectCandidate(bytes, temp, plugin, installed, source) {
+  await fs.writeFile(temp, bytes, { mode: 0o600 });
+  const metadata = await readPluginMetadata(temp, { strict: true });
+  const { name, version, main } = metadata;
+  const papi = plugin.id === "placeholderapi";
+  const dev = papi && version.match(PLACEHOLDER_DEV);
+  if (name !== installed.name || main !== installed.main || !main ||
+      !(numeric.test(version) || (dev && numeric.test(dev[1]) && dev[2].length <= 8))) throw new Error();
+  if (!papi && comparePluginRelease(plugin, { version }) >= 0) return null;
+  const jenkins = source?.hostname === "ci.extendedclip.com" &&
+    source.pathname.match(/^\/job\/PlaceholderAPI\/([1-9]\d{0,7})\/artifact\/build\/libs\/PlaceholderAPI-([^/]+)\.jar$/);
+  const build = papi ? Number(dev?.[2] || (jenkins?.[2] === version && jenkins[1])) : undefined;
+  if (papi && !build) throw new Error();
+  if (comparePluginRelease(plugin, { version, build }) >= 0) return null;
+  const unzip = (...args) => execFileSync("unzip", [...args, temp], commandOptions).toString();
+  const sizes = unzip("-Z", "-t").match(/^(\d+) files?, (\d+) bytes uncompressed/);
+  if (!sizes || Number(sizes[1]) > 20000 || Number(sizes[2]) > 128 * 1024 * 1024) throw new Error();
+  const entries = unzip("-Z1").trimEnd().split(/\r?\n/);
+  if (entries.length !== Number(sizes[1]) || new Set(entries).size !== entries.length ||
+      entries.some((entry) => /(^\/|\\|(?:^|\/)\.\.?(?:\/|$)|^paper-plugin\.yml$)/i.test(entry)) ||
+      !entries.includes(main.replaceAll(".", "/") + ".class")) throw new Error();
+  unzip("-tqq");
+
+  const prefix = plugin.id === "luckperms" ? "LuckPerms-Bukkit-" :
+    plugin.pluginName + (plugin.jar.startsWith(plugin.pluginName + "-") ? "-" : "");
+  const jar = papi ? `PlaceholderAPI-${dev ? dev[1] + "-DEV" : version}-build-${build}.jar` : `${prefix}${version}.jar`;
+  return { id: plugin.id, plugin, version, build, jar, sha256: sha256(bytes), bytes, source };
 }
 
 async function jarNames(directory) {
@@ -94,7 +104,9 @@ async function jarNames(directory) {
   return jars.map((entry) => entry.name).sort();
 }
 
-export async function scanDownloads(root, { downloads = path.join(os.homedir(), "Downloads"), originFor = downloadOrigin } = {}) {
+export async function scanDownloads(root, {
+  downloads = path.join(os.homedir(), "Downloads"), originFor = downloadOrigin, allowUnavailable = false,
+} = {}) {
   const compatibility = await readRuntimeCompatibility(root);
   const catalog = JSON.parse(await fs.readFile(path.join(root, "data/versions.json"), "utf8"));
   if (!isRecommendedPaper(compatibility.paperVersion, compatibility.paperChannel) ||
@@ -104,16 +116,23 @@ export async function scanDownloads(root, { downloads = path.join(os.homedir(), 
   }
   const { templateDirectory } = runtimeServerPaths(root, compatibility);
   const plugins = path.join(templateDirectory, "plugins");
-  if (!(await fs.lstat(downloads)).isDirectory() || !(await fs.lstat(plugins)).isDirectory()) {
-    throw new Error("Downloads and template plugins must be real directories.");
+  if (!(await fs.lstat(plugins)).isDirectory()) {
+    throw new Error("Template plugins must be a real directory.");
   }
   const installed = await jarNames(plugins);
   if (!isDeepStrictEqual(installed, catalog.plugins.map((p) => p.jar).sort())) {
     throw new Error("The template plugin inventory differs from the clean catalog.");
   }
-  const files = (await fs.readdir(downloads, { withFileTypes: true })).filter((entry) => entry.isFile());
   const candidates = [];
   const blocked = [];
+  let files = [];
+  try {
+    if (!(await fs.lstat(downloads)).isDirectory()) throw new Error("Downloads must be a real directory.");
+    files = (await fs.readdir(downloads, { withFileTypes: true })).filter((entry) => entry.isFile());
+  } catch (error) {
+    if (!allowUnavailable) throw error;
+    blocked.push({ id: "downloads", reason: "Downloads folder unavailable" });
+  }
   let inspected = 0;
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-jar-"));
   try {
@@ -179,15 +198,20 @@ function officialArtifact({ id, plugin, source, version, build }) {
   throw new Error(`${plugin.label} lacks a matching official download origin.`);
 }
 
-async function verifyBytes(url, item, request) {
+async function officialResponse(url, request, timeout) {
   const response = await request(url, {
     headers: { "user-agent": "LookupBot/0.1 (+https://github.com/mrfdev/CMIBot)" },
-    redirect: "error", signal: AbortSignal.timeout(30_000),
+    redirect: "error", signal: AbortSignal.timeout(timeout),
   });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    throw new Error(`${item.plugin.label} official artifact unavailable (HTTP ${response.status}).`);
+    throw new UpstreamHttpError(response.status);
   }
+  return response;
+}
+
+async function verifyBytes(url, item, request) {
+  const response = await officialResponse(url, request, 30_000);
   const digest = createHash("sha256");
   let length = 0;
   for await (const chunk of response.body) {
@@ -200,23 +224,99 @@ async function verifyBytes(url, item, request) {
   }
 }
 
-export async function verifyDownloads(root, plan, request = globalThis.fetch) {
-  const versions = createVersionService({
+function releaseChecker(root, request) {
+  return createVersionService({
     workspaceRoot: root,
     versions: { catalogPath: "data/versions.json", retryMaxAttempts: 1, requestTimeoutMs: 12_000 },
   }, { fetch: request });
-  for (const item of plan.candidates) {
-    const { plugin, version, build } = item;
-    const url = officialArtifact(item);
-    // Compare against the proposed release so a lagging primary triggers the normal fallback.
-    const release = await versions.checkPluginRelease({ ...plugin, version, build }).catch((error) => {
-      throw new Error(`${plugin.label} release check failed. ${describeFailure(upstreamFailureCode(error))}`);
-    });
-    if (release.version !== version || release.build !== build) {
-      throw new Error(`${plugin.label} ${version} does not match the latest confirmed release.`);
-    }
-    if (url) await verifyBytes(url, item, request);
+}
+
+export async function verifyDownloads(root, plan, request = globalThis.fetch) {
+  const versions = releaseChecker(root, request);
+  for (const item of plan.candidates) await verifyLocalCandidate(item, versions, request);
+}
+
+async function verifyLocalCandidate(item, versions, request) {
+  const { plugin, version, build } = item;
+  const url = officialArtifact(item);
+  // Compare against the proposed release so a lagging primary triggers the normal fallback.
+  const release = await versions.checkPluginRelease({ ...plugin, version, build }).catch((error) => {
+    throw new Error(`${plugin.label} release check failed. ${describeFailure(upstreamFailureCode(error))}`);
+  });
+  if (release.version !== version || release.build !== build) {
+    throw new Error(`${plugin.label} ${version} does not match the latest confirmed release.`);
   }
+  if (url) await verifyBytes(url, item, request);
+}
+
+// Automatic downloads are restricted to providers with a fixed, verifiable JAR route.
+// The metadata and the artifact are each fetched at most once in a daily run.
+async function publicCandidate(plugin, local, templateDirectory, versions, request) {
+  const { id, versionSource } = plugin;
+  const endpoint = publicSources.get(id);
+  if (versionSource?.url !== endpoint) throw new Error("Unexpected release provider.");
+  let release;
+  let source;
+  if (id === "luckperms") {
+    const metadata = await readBoundedResponseJson(await officialResponse(endpoint, request, 12_000));
+    release = { version: metadata?.version };
+    source = metadata?.downloads?.bukkit;
+  } else {
+    release = await versions.checkPluginRelease(plugin);
+  }
+  const { version, build } = release;
+  if (typeof version !== "string" || !numeric.test(version)) {
+    // A development build can still be selected explicitly via Downloads.
+    if (id === "placeholderapi" && PLACEHOLDER_DEV.test(version) && !local) return null;
+    throw new Error("Expected a release version.");
+  }
+  if (local && comparePluginRelease(local, release) > 0) throw new Error("Unconfirmed download.");
+  if (comparePluginRelease(plugin, release) >= 0) return null;
+  if (id === "placeholderapi" && (release.fallback || !Number.isSafeInteger(build) || build < 1 || build > 99999999)) {
+    throw new Error("Missing authoritative Jenkins build.");
+  }
+  const url = officialArtifact({ id, plugin, version, build, source: source && new URL(source) });
+  if (id === "luckperms" && url !== source) throw new Error("Unexpected LuckPerms Bukkit URL.");
+  const installed = await readPluginMetadata(path.join(templateDirectory, "plugins", plugin.jar), { strict: true });
+  if (installed.name !== plugin.pluginName || installed.version !== plugin.version) throw new Error("Unexpected template.");
+  const bytes = await readBoundedResponseBytes(await officialResponse(url, request, 30_000), { maxBytes: MAX_JAR_BYTES });
+  if (local && comparePluginRelease(local, release) === 0 && local.sha256 !== sha256(bytes)) {
+    throw new Error("Conflicting local artifact.");
+  }
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-official-"));
+  try {
+    const item = await inspectCandidate(bytes, path.join(temp, "candidate.jar"), plugin, installed, new URL(url));
+    if (item?.version !== version || item.build !== build) throw new Error("Artifact differs from release.");
+    return item;
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+}
+
+export async function prepareDailyUpdates(root, { request = globalThis.fetch, ...options } = {}) {
+  const plan = await scanDownloads(root, { ...options, allowUnavailable: true });
+  const { templateDirectory } = runtimeServerPaths(root, plan.compatibility);
+  const versions = releaseChecker(root, request);
+  const candidates = [];
+  for (const plugin of plan.catalog.plugins) {
+    const { id } = plugin;
+    if (supported.get(id) !== plugin.pluginName || plan.blocked.some((entry) => entry.id === id)) continue;
+    const local = plan.candidates.find((item) => item.id === id);
+    try {
+      if (publicSources.has(id) && !(id === "placeholderapi" && PLACEHOLDER_DEV.test(local?.version))) {
+        const item = await publicCandidate(plugin, local, templateDirectory, versions, request);
+        if (item) candidates.push(item);
+      } else if (local) {
+        await verifyLocalCandidate(local, versions, request);
+        candidates.push(local);
+      }
+    } catch (error) {
+      const code = upstreamFailureCode(error);
+      const reason = code === "metadata" ? "Unverified release, origin or JAR contents" : describeFailure(code);
+      plan.blocked.push({ id, reason });
+    }
+  }
+  return { ...plan, candidates };
 }
 
 export async function installCandidates(directory, plan) {

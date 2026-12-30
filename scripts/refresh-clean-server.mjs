@@ -10,6 +10,7 @@ import { writeGeneratedJarIndexes } from "./plugin-jar-indexes.mjs";
 import {
   checkAndPromoteDownloads,
   installCandidates,
+  prepareDailyUpdates,
   scanDownloads,
   summary,
   verifyDownloads,
@@ -293,15 +294,23 @@ async function retainFailedClone() {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.length && (args.length !== 1 || args[0] !== "--downloads")) {
-    throw new Error("Usage: npm run refresh:data [-- --downloads]");
+  if (args.length && (args.length !== 1 || !["--downloads", "--daily"].includes(args[0]))) {
+    throw new Error("Usage: npm run refresh:data [-- --downloads|--daily]");
   }
   // Verify downloads before moving the old clone or running any plugin code.
-  const plan = args.includes("--downloads") ? await scanDownloads(workspaceRoot) : null;
+  const daily = args.includes("--daily");
+  const plan = daily ? await prepareDailyUpdates(workspaceRoot) :
+    args.includes("--downloads") ? await scanDownloads(workspaceRoot) : null;
   if (plan) {
-    console.log("[refresh] Plugin Downloads scan", JSON.stringify(summary(plan)));
+    console.log("[refresh] Plugin update plan", JSON.stringify(summary(plan)));
     await verifyServer(templateDirectory, compatibility, { requireApi: false });
-    await verifyDownloads(workspaceRoot, plan);
+    if (!daily) await verifyDownloads(workspaceRoot, plan);
+    const age = Date.now() - Date.parse(plan.catalog.generatedAt);
+    if (daily && !plan.candidates.length && compatibility.paperBuild === plan.catalog.paper.build &&
+        age >= 0 && age < 18 * 60 * 60 * 1000) {
+      console.log("[refresh] No verified changes. Clean snapshot is under 18 hours old.");
+      return;
+    }
   }
   const javaBinary = await resolveJavaTool(compatibility, {
     feature: compatibility.javaTestTarget,

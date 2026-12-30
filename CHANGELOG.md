@@ -9,6 +9,9 @@ This file records material LookupBot changes by ship date. User-facing examples 
 - Use the `related:true` menu to open an exact permission, config setting, placeholder or other reference privately from the current page.
 - Check README and Discord help examples offline after data refreshes and before deployment. Report the plugin and example when a lookup is invalid or returns no matches.
 
+- Keep the admin alert reminder window across restarts. Changed updates and failures still alert immediately.
+- Check official LuckPerms Bukkit, Residence and PlaceholderAPI releases during daily maintenance, alongside verified plugin downloads. Test updates on stable Paper 26.3 before rollout.
+
 ## 2026-12-29
 
 - Limit `/lookup config` keyword suggestions to the selected file. Across all lookup types, autocomplete skips keywords that search would reject.

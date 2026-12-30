@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   checkAndPromoteDownloads,
   installCandidates,
+  prepareDailyUpdates,
   scanDownloads,
   summary,
   verifyDownloads,
@@ -114,11 +115,125 @@ test("paid JARs need the right resource origin plus confirmed release, even if S
   await assert.rejects(verifyDownloads(root, plan, async () => Response.json({ name: "9.8.12.5" })), /confirmed release/);
 });
 
-test("LuckPerms only accepts the matching Bukkit artifact and a changed file cannot replace the verified bytes", async (t) => {
-  const lp = {
-    id: "luckperms", pluginName: "LuckPerms", label: "LuckPerms", version: "5.5.9", jar: "LuckPerms-Bukkit-5.5.9.jar",
-    versionSource: { type: "luckperms-metadata", url: "https://metadata.luckperms.net/data/all" },
+const lp = {
+  id: "luckperms", pluginName: "LuckPerms", label: "LuckPerms", version: "5.5.9", jar: "LuckPerms-Bukkit-5.5.9.jar",
+  versionSource: { type: "luckperms-metadata", url: "https://metadata.luckperms.net/data/all" },
+};
+
+test("daily updates combine official LuckPerms Bukkit with a verified premium download in one pass", async (t) => {
+  const { root, template, jar, downloads } = await fixture(t, [lp, cmi]);
+  const target = "LuckPerms-Bukkit-5.5.106.jar";
+  const url = "https://download.luckperms.net/1693/bukkit/loader/" + target;
+  await jar("../official.jar", "5.5.106", { name: "LuckPerms" });
+  const bytes = await fs.readFile(path.join(root, "official.jar"));
+  await jar("CMI-9.8.12.4.jar", "9.8.12.4");
+  const calls = [];
+  const plan = await prepareDailyUpdates(root, { downloads, originFor: () => origin, request: async (input, options) => {
+    calls.push(input);
+    assert.equal(options.redirect, "error");
+    assert.ok(options.signal);
+    if (input === lp.versionSource.url) return Response.json({ version: "5.5.106", downloads: { bukkit: url } });
+    if (input === url) return new Response(bytes);
+    if (input.startsWith("https://api.spiget.org/")) return Response.json({ name: "9.8.12.4" });
+    assert.fail("unexpected provider");
+  } });
+  assert.deepEqual(plan.blocked, []);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(plan.candidates.map((item) => item.jar).sort(), ["CMI-9.8.12.4.jar", target]);
+  assert.deepEqual(plan.candidates.find((item) => item.id === lp.id).bytes, bytes);
+  assert.deepEqual(await fs.readdir(downloads), ["CMI-9.8.12.4.jar"]);
+  assert.deepEqual((await fs.readdir(template)).sort(), [cmi.jar, lp.jar]);
+  assert.doesNotMatch(JSON.stringify(summary(plan)), /download\.luckperms|spigotmc|bytes/);
+});
+
+test("daily metadata never requests a downgrade, another platform or an untrusted artifact", async (t) => {
+  const { root, downloads, pin } = await fixture(t, [lp]);
+  const url = "https://download.luckperms.net/1693/bukkit/loader/LuckPerms-Bukkit-5.5.106.jar";
+  for (const [version, bukkit, blocked] of [
+    ["5.5.8", url, 0], ["5.5.9", url, 0], ["5.5.106-DEV", url, 1],
+    ["5.5.106", url.replace("bukkit", "velocity"), 1], ["5.5.106", url.replace("https:", "http:"), 1],
+    ["5.5.106", url.replace(".net/", ".net.example.org/"), 1], ["5.5.106", url + "?redirect=yes", 1],
+    ["5.5.107", url, 1], ["5.5.106", undefined, 1],
+  ]) {
+    const calls = [];
+    const plan = await prepareDailyUpdates(root, { downloads, request: async (target) => {
+      calls.push(target);
+      return Response.json({ version, downloads: { bukkit } });
+    } });
+    assert.deepEqual(calls, [lp.versionSource.url]);
+    assert.equal(plan.candidates.length, 0);
+    assert.equal(plan.blocked.length, blocked);
+  }
+  await pin({ paperChannel: "BETA" });
+  await assert.rejects(prepareDailyUpdates(root, { downloads, request: assert.fail }), /stable 26.3/);
+});
+
+test("an unavailable Downloads folder does not block official checks and a rate limit is reported once", async (t) => {
+  const { root, downloads } = await fixture(t, [lp, cmi]);
+  await fs.rmdir(downloads);
+  const calls = [];
+  const plan = await prepareDailyUpdates(root, { downloads, request: async (target) => {
+    calls.push(target);
+    return new Response(null, { status: 429 });
+  } });
+  assert.deepEqual(calls, [lp.versionSource.url]);
+  assert.deepEqual(plan.candidates, []);
+  assert.deepEqual(plan.blocked.map(({ id }) => id), ["downloads", "luckperms"]);
+  assert.match(plan.blocked[1].reason, /429/);
+});
+
+test("daily refresh isolates unavailable artifacts and refuses mismatched or oversized JARs", async (t) => {
+  const { root, downloads, jar } = await fixture(t, [lp]);
+  const url = "https://download.luckperms.net/1693/bukkit/loader/LuckPerms-Bukkit-5.5.106.jar";
+  await jar("../mismatch.jar", "5.5.105", { name: "LuckPerms" });
+  for (const response of [
+    new Response(await fs.readFile(path.join(root, "mismatch.jar"))),
+    new Response("short", { headers: { "content-length": 33 * 1024 * 1024 } }),
+    new Response(null, { status: 429 }),
+  ]) {
+    const calls = [];
+    const plan = await prepareDailyUpdates(root, { downloads, request: async (input) => {
+      calls.push(input);
+      return input === lp.versionSource.url ? Response.json({ version: "5.5.106", downloads: { bukkit: url } }) : response;
+    } });
+    assert.deepEqual(calls, [lp.versionSource.url, url]);
+    assert.deepEqual(plan.candidates, []);
+    assert.deepEqual(plan.blocked.map(({ id }) => id), ["luckperms"]);
+    if (response.status === 429) assert.match(plan.blocked[0].reason, /429/);
+  }
+});
+
+test("public numeric releases use the exact Residence and Jenkins routes and skip unattended development builds", async (t) => {
+  const residence = {
+    id: "residence", pluginName: "Residence", label: "Residence", version: "6.0.4.2", jar: "Residence6.0.4.2.jar",
+    versionSource: { type: "zrips-listing", url: "https://zrips.net/Residence/", filePrefix: "Residence" },
   };
+  const { root, downloads, jar } = await fixture(t, [papi, residence]);
+  await jar("../res.jar", "6.0.4.3", { name: "Residence" });
+  await jar("../papi.jar", "2.12.4", { name: "PlaceholderAPI" });
+  const jenkins = "https://ci.extendedclip.com/job/PlaceholderAPI/272/artifact/build/libs/PlaceholderAPI-2.12.4.jar";
+  const zrips = "https://zrips.net/Residence/download.php?file=Residence6.0.4.3.jar";
+  for (const development of [false, true]) {
+    const calls = [];
+    const plan = await prepareDailyUpdates(root, { downloads, request: async (input) => {
+      calls.push(input);
+      if (input === papi.versionSource.url) return Response.json({
+        number: 272, artifacts: [{ fileName: development ? "PlaceholderAPI-2.12.4-DEV-272.jar" : "PlaceholderAPI-2.12.4.jar" }],
+      });
+      if (input.startsWith(residence.versionSource.url + "?")) return new Response("file=Residence6.0.4.3.jar");
+      if (input === zrips) return new Response(await fs.readFile(path.join(root, "res.jar")));
+      if (input === jenkins) return new Response(await fs.readFile(path.join(root, "papi.jar")));
+      assert.fail("unexpected provider");
+    } });
+    assert.equal(calls.length, development ? 3 : 4);
+    assert.deepEqual(plan.blocked, []);
+    assert.deepEqual(plan.candidates.map((item) => item.jar), [
+      ...(development ? [] : ["PlaceholderAPI-2.12.4-build-272.jar"]), "Residence6.0.4.3.jar",
+    ]);
+  }
+});
+
+test("LuckPerms only accepts the matching Bukkit artifact and a changed file cannot replace the verified bytes", async (t) => {
   const { root, clone, template, jar, scan, downloads } = await fixture(t, [lp]);
   const name = "LuckPerms-Bukkit-5.5.10.jar";
   await jar(name, "5.5.10", { name: "LuckPerms" });

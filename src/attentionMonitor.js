@@ -1,4 +1,8 @@
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { serviceLogger } from "./logger.js";
+import { readPrivateEnvironmentFile } from "./privateEnvironment.js";
 import { describeFailure } from "./upstreamResilience.js";
 import { getVersionAttentionSummary } from "./versionCatalog.js";
 
@@ -211,6 +215,10 @@ export function formatAttentionTestMessage(attention, { now = Date.now() } = {})
   return lines.join("\n");
 }
 
+function digest(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
 export function createAttentionMonitor(config, versionService, dependencies = {}) {
   const logger = dependencies.logger ?? serviceLogger;
   const client = dependencies.client;
@@ -231,6 +239,53 @@ export function createAttentionMonitor(config, versionService, dependencies = {}
   let inFlight = null;
   let lastAlertFingerprint = null;
   let lastSentAt = 0;
+  // Releases share logs/. Keep Discord identifiers and the alert text out of the receipt.
+  const receipt = config.workspaceRoot && path.join(config.workspaceRoot, "logs", "attention-state.json");
+  const destination = digest(JSON.stringify([config.discord?.guildId, channelId]));
+  let restored = false;
+
+  async function restoreReceipt(checkedAt) {
+    restored = true;
+    if (!receipt) return;
+    try {
+      const contents = await readPrivateEnvironmentFile(receipt, { allowMissing: true, maxBytes: 1024 });
+      if (!contents) return;
+      const saved = JSON.parse(contents);
+      if (saved?.destination !== destination) return;
+      if (saved.schemaVersion !== 1 || !/^[a-f0-9]{64}$/.test(saved.fingerprint) ||
+          !Number.isSafeInteger(saved.sentAt) || saved.sentAt < 0 || saved.sentAt > checkedAt) {
+        throw new Error("Invalid alert receipt");
+      }
+      lastAlertFingerprint = saved.fingerprint;
+      lastSentAt = saved.sentAt;
+    } catch {
+      logger.warn("attention.state_ignored");
+    }
+  }
+
+  async function recordDelivery(fingerprint, sentAt) {
+    lastAlertFingerprint = fingerprint;
+    lastSentAt = sentAt;
+    if (!receipt) return;
+    try {
+      if (fingerprint === null) {
+        await fs.rm(receipt, { force: true });
+        return;
+      }
+      await fs.mkdir(path.dirname(receipt), { recursive: true, mode: 0o700 });
+      const temporary = receipt + "." + randomUUID() + ".tmp";
+      try {
+        await fs.writeFile(temporary, JSON.stringify({ schemaVersion: 1, destination, fingerprint, sentAt }),
+          { flag: "wx", mode: 0o600 });
+        await fs.rename(temporary, receipt);
+      } finally {
+        await fs.rm(temporary, { force: true }).catch(() => {});
+      }
+    } catch {
+      // Delivery succeeded. Continue deduplicating in memory even if storage failed.
+      logger.warn("attention.persist_failed");
+    }
+  }
 
   async function sendMessage(content) {
     if (dependencies.sendMessage) {
@@ -257,6 +312,7 @@ export function createAttentionMonitor(config, versionService, dependencies = {}
     }
 
     const checkedAt = Number(now());
+    if (!restored) await restoreReceipt(checkedAt);
     const attention = evaluateAttention(versionService.getSnapshot(), {
       now: checkedAt,
       cleanDataMaxAgeMs,
@@ -265,12 +321,12 @@ export function createAttentionMonitor(config, versionService, dependencies = {}
 
     if (attention.needsAttention) {
       const reminderDue = checkedAt - lastSentAt >= reminderMs;
-      if (attention.fingerprint === lastAlertFingerprint && !reminderDue) {
+      const fingerprint = digest(attention.fingerprint);
+      if (fingerprint === lastAlertFingerprint && !reminderDue) {
         return { status: "unchanged", attention };
       }
       await sendMessage(formatAttentionMessage(attention, { now: checkedAt }));
-      lastAlertFingerprint = attention.fingerprint;
-      lastSentAt = checkedAt;
+      await recordDelivery(fingerprint, checkedAt);
       logger.info("attention.alert_sent", {
         cleanDataStale: attention.cleanDataStale,
         upstreamOverdue: attention.upstreamOverdue,
@@ -283,8 +339,7 @@ export function createAttentionMonitor(config, versionService, dependencies = {}
 
     if (lastAlertFingerprint !== null) {
       await sendMessage(formatAttentionMessage(attention, { recovery: true, now: checkedAt }));
-      lastAlertFingerprint = null;
-      lastSentAt = checkedAt;
+      await recordDelivery(null, checkedAt);
       logger.info("attention.recovery_sent", { recovered: true });
       return { status: "recovered", attention };
     }

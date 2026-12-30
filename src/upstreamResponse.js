@@ -12,7 +12,7 @@ export function upstreamResponseSizeError(label = "Upstream metadata") {
   return error;
 }
 
-export async function readBoundedResponseText(
+export async function readBoundedResponseBytes(
   response,
   {
     label = "Upstream metadata",
@@ -55,7 +55,11 @@ export async function readBoundedResponseText(
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks, byteLength).toString("utf8");
+  return Buffer.concat(chunks, byteLength);
+}
+
+export async function readBoundedResponseText(response, options) {
+  return (await readBoundedResponseBytes(response, options)).toString("utf8");
 }
 
 export async function readBoundedResponseJson(response, options = {}) {

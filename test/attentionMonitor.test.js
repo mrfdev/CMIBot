@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
   createAttentionMonitor,
@@ -179,6 +182,49 @@ test("attention monitor deduplicates alerts and sends one recovery", async () =>
     records.map((record) => record.event),
     ["attention.alert_sent", "attention.recovery_sent"],
   );
+});
+
+test("restarts share a reminder window, with immediate changes and one recovery", async (t) => {
+  const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-attention-"));
+  t.after(() => fs.rm(workspaceRoot, { recursive: true, force: true }));
+  let now = Date.parse("2026-12-30T03:48:00+01:00");
+  const snapshot = makeSnapshot(now);
+  snapshot.checkEnabled = true;
+  snapshot.paper = { ...snapshot.catalog.paper };
+  snapshot.catalog.plugins = [{ id: "luckperms", label: "LuckPerms", version: "5.5.98", versionSource: {} }];
+  snapshot.plugins.set("luckperms", { version: "5.5.106" });
+  const messages = [];
+  const restart = (channel = "private-channel", send = async (msg) => messages.push(msg)) => {
+    snapshot.catalog.generatedAt = snapshot.checkedAt = new Date(now).toISOString();
+    return createAttentionMonitor(
+      { workspaceRoot, discord: { guildId: "private-server", adminAlertChannelId: channel }, versions: { checkIntervalMs: 1 } },
+      { getSnapshot: () => snapshot },
+      { now: () => now, sendMessage: send, logger: { info() {}, warn() {} } },
+    );
+  };
+  assert.equal((await restart().checkNow()).status, "alerted");
+  for (const time of ["08:09", "13:29", "14:40"]) {
+    now = Date.parse("2026-12-30T" + time + ":00+01:00");
+    assert.equal((await restart().checkNow()).status, "unchanged");
+  }
+  assert.equal(messages.length, 1);
+  const state = path.join(workspaceRoot, "logs/attention-state.json");
+  assert.equal((await fs.stat(state)).mode & 0o077, 0);
+  assert.doesNotMatch(await fs.readFile(state, "utf8"), /private-|luckperms|5\.5\.106/i);
+  await restart().sendTestAlert();
+  now = Date.parse("2026-12-31T03:48:00+01:00");
+  assert.equal((await restart().checkNow()).status, "alerted");
+  snapshot.plugins.set("luckperms", { version: "5.5.107" });
+  assert.equal((await restart(undefined, async () => { throw new Error(); }).checkNow()).status, "error");
+  assert.equal((await restart().checkNow()).status, "alerted");
+  assert.equal((await restart("other").checkNow()).status, "alerted");
+  snapshot.catalog.plugins[0].version = "5.5.107";
+  assert.equal((await restart("other").checkNow()).status, "recovered");
+  assert.equal((await restart("other").checkNow()).status, "healthy");
+  assert.equal(messages.filter((m) => /recovered/i.test(m)).length, 1);
+  await fs.writeFile(state, "{", { mode: 0o600 });
+  snapshot.plugins.set("luckperms", { version: "5.5.108" });
+  assert.equal((await restart().checkNow()).status, "alerted");
 });
 
 test("a different update set sends a fresh alert even when the count is unchanged", async () => {
