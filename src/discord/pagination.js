@@ -13,7 +13,7 @@ const SESSION_ID_PATTERN = /^[a-z0-9_-]{8,32}$/i;
 const CUSTOM_ID_PATTERN = /^lookup-page:([a-z0-9_-]{8,32}):(prev|next)$/i;
 const CONTEXT_CUSTOM_ID_PATTERN = /^lookup-context:([a-z0-9_-]{8,32})$/i;
 const CONTEXT_SELECTION_PATTERN = /^(?:0|[1-9]\d{0,2})$/;
-const SUGGESTION_PATTERN = /^lookup-suggest:([a-z0-9_-]{8,32}):([0-2])$/i;
+const SUGGESTION_PATTERN = /^lookup-suggest:([a-z0-9_-]{8,32}):([0-4])$/i;
 const RELATED_PATTERN = /^lookup-related:([a-z0-9_-]{8,32})$/i;
 const MAX_SELECT_OPTIONS = 25;
 
@@ -303,13 +303,16 @@ export function createResultPagination(settings = {}, dependencies = {}) {
   }
 
   function createSuggestionRow(input) {
-    const suggestions = input.suggestions.slice(0, 3);
-    if (!suggestions.length) return null;
-    const session = { ...startSession(input), suggestions, search: { ...input.search } };
+    const choices = [
+      ...input.suggestions.slice(0, 3).map((keyword) => ({ label: keyword, search: { ...input.search, keyword } })),
+      ...(input.alternatives ?? []).slice(0, 2),
+    ];
+    if (!choices.length) return null;
+    const session = { ...startSession(input), suggestions: choices.map(({ search }) => ({ ...search })) };
     remember(session);
     return {
       type: 1,
-      components: suggestions.map((label, index) => ({
+      components: choices.map(({ label }, index) => ({
         type: 2,
         style: index === 0 ? 1 : 2,
         custom_id: `lookup-suggest:${session.id}:${index}`,
@@ -374,9 +377,9 @@ export function createResultPagination(settings = {}, dependencies = {}) {
     if (resolved.status !== "ok") return resolved;
     const { session } = resolved;
     if (action === "suggestion") {
-      const keyword = session.suggestions[parsed.index];
-      if (!keyword) return { status: "invalid-selection" };
-      return { status: "ok", action, search: { ...session.search, keyword } };
+      const search = session.suggestions[parsed.index];
+      if (!search) return { status: "invalid-selection" };
+      return { status: "ok", action, search: { ...search } };
     }
     const { start, end } = session.pages[session.pageIndex];
     const values = interaction.values;

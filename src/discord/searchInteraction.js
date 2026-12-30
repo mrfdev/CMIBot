@@ -23,6 +23,17 @@ import { formatResultsMessage, truncateDiscordMessage } from "./results.js";
 
 const MAX_RELATED_REFERENCES = 6;
 
+const CATEGORY_LABELS = {
+  command: "commands",
+  config: "config",
+  faq: "FAQs",
+  language: "language files",
+  material: "materials",
+  permission: "permissions",
+  placeholder: "placeholders",
+  tabcomplete: "tab completions",
+};
+
 function validationMessage(reason, queryDebugErrors) {
   if (queryDebugErrors) {
     return reason;
@@ -55,6 +66,14 @@ function lookupSources(config, plugin, runtimeInfo) {
     allowed(entry, allowIndexedLogs = false) {
       return isSafeIndexedRelativePath(entry?.relativePath, allowedRoots, { allowIndexedLogs });
     },
+    safeEntries(entries) {
+      const byPath = new Map();
+      return entries.filter((entry) => {
+        const path = entry.relativePath;
+        if (!byPath.has(path)) byPath.set(path, this.allowed(entry, true));
+        return byPath.get(path);
+      });
+    },
     url(relativePath, lineNumber) {
       return buildPinnedSourceUrl({
         enabled: config.search.sourceLinksEnabled,
@@ -66,6 +85,47 @@ function lookupSources(config, plugin, runtimeInfo) {
       });
     },
   };
+}
+
+function findSearchAlternatives({ search, entries, sources, synonyms, plugin, searchCache }) {
+  const { profileName, keyword, mode, file } = search;
+  const bestMatch = (candidates, matchMode) =>
+    lexicalSearchWithStats(keyword, candidates, { mode: matchMode, synonyms, limit: 1 }).matches[0];
+  const alternatives = [];
+  // A file filter can be lifted explicitly within config. Otherwise rank all other
+  // ready categories together so a matching name takes priority over a mention.
+  const targets = file ? [profileName] : Object.keys(CATEGORY_LABELS).filter((name) =>
+    name !== profileName && plugin.profiles[name] && getCommandAvailability(plugin, name) === "ready",
+  );
+  const categories = targets.map((name) => ({
+    name, entries: sources.safeEntries(searchCache.getEntries(plugin.id, name)),
+  }));
+  const match = bestMatch(categories.flatMap((category) => category.entries), mode);
+  if (match) {
+    const category = categories.find(({ entries }) => entries.includes(match.entry));
+    alternatives.push({
+      label: file ? "Search all config files" : `Search ${CATEGORY_LABELS[category.name]}`,
+      search: { ...search, file: "", profileName: category.name },
+      direct: match.namePriority > 0 && match.synonymPriority !== 1,
+    });
+  }
+  if (mode !== "broad" && bestMatch(entries, "broad")) {
+    alternatives.push({ label: "Try broad search", search: { ...search, mode: "broad" } });
+  }
+  return alternatives;
+}
+
+function noMatchHint(suggestions, alternatives, buttons) {
+  if (!buttons && suggestions.length) {
+    return `Did you mean: ${suggestions.map((value) => `\`${sanitizeForDisplay(value)}\``).join(", ")}?`;
+  }
+  if (!buttons) {
+    return `Try a shorter keyword or open \`/${PRIMARY_COMMAND_NAME} help\` for examples.`;
+  }
+  if (!suggestions.length) return "Choose a search below to see matches privately.";
+  return alternatives.length
+    ? "**Did you mean?** Pick a correction or try another search privately."
+    : "**Did you mean?** Choose a correction to search privately.";
 }
 
 export function createRelatedEntryPayload({ reference, plugin, config, searchCache, runtimeInfo, attachmentSizeLimit }) {
@@ -112,10 +172,11 @@ export async function handleSearchInteraction({
   runtimeInfo,
   pagination,
   resolveRelatedReferences,
-  correction,
+  retry,
 }) {
   const availability = getCommandAvailability(context.plugin, canonicalSubcommand);
-  if (availability !== "ready") {
+  const profile = context.plugin.profiles[canonicalSubcommand];
+  if (availability !== "ready" || !profile) {
     await logEvent(interaction, {
       subcommand,
       outcome: "blocked",
@@ -130,7 +191,7 @@ export async function handleSearchInteraction({
     return;
   }
 
-  const request = correction ?? {
+  const request = retry ?? {
     keyword: interaction.options.getString("keyword", true),
     file: interaction.options.getString("file") ?? "",
     mode: interaction.options.getString("mode") ?? "exact",
@@ -138,11 +199,10 @@ export async function handleSearchInteraction({
     related: interaction.options.getBoolean("related") ?? false,
   };
   const { keyword: keywordInput, file: fileInput, mode, related } = request;
-  const profile = context.plugin.profiles[canonicalSubcommand];
   const profileDefaultLimit = profile.defaultResultLimit ?? config.search.defaultResultLimit;
   const profileMaxResultLimit = profile.maxResultLimit ?? config.search.maxResultLimit;
   const limit = Math.min(request.limit ?? profileDefaultLimit, profileMaxResultLimit);
-  const summary = !correction && interaction.options.getBoolean("summary") === true;
+  const summary = !retry && interaction.options.getBoolean("summary") === true;
   const canUseAi = hasRole(interaction.member, { roleIds: config.discord.aiRoleIds });
   const validation = validateQuery(keywordInput, config.security);
   const keyword = validation.normalizedQuery;
@@ -168,7 +228,7 @@ export async function handleSearchInteraction({
 
   const lookupCooldown = cooldowns.check(
     interaction.user.id,
-    `${context.plugin.id}:${canonicalSubcommand}:${correction ? "correction" : "lookup"}`,
+    `${context.plugin.id}:${canonicalSubcommand}:${retry ? "retry" : "lookup"}`,
     config.security.lookupCooldownSeconds,
   );
   if (!lookupCooldown.allowed) {
@@ -286,7 +346,7 @@ export async function handleSearchInteraction({
     }
   }
 
-  if (summary || correction) {
+  if (summary || retry) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   } else {
     await interaction.deferReply();
@@ -295,8 +355,8 @@ export async function handleSearchInteraction({
   try {
     // A reload during Discord deferral invalidates the filtered entries and the LRU.
     if (dataChanged()) return interaction.editReply(DATA_CHANGED);
-    const entries = fileFilter.filteredEntries;
     const sources = lookupSources(config, context.plugin, runtimeInfo);
+    const entries = retry ? sources.safeEntries(fileFilter.filteredEntries) : fileFilter.filteredEntries;
     const session = {
       ownerId: interaction.user.id,
       guildId: interaction.guildId,
@@ -311,7 +371,8 @@ export async function handleSearchInteraction({
     let cacheEvicted = false;
     try {
       const searchLimit = pagination?.getMaxResults?.() ?? config.search.paginationMaxResults ?? 100;
-      const cachedSearch = searchCache.search
+      // The shared result cache does not distinguish an additional safety filter.
+      const cachedSearch = searchCache.search && entries.length === fileFilter.filteredEntries.length
         ? searchCache.search(context.plugin.id, canonicalSubcommand, keyword, {
             entries,
             fileFilter: fileFilter.normalizedFilter,
@@ -355,9 +416,21 @@ export async function handleSearchInteraction({
     const initialMatches = retainedMatches.slice(0, limit);
 
     if (!initialMatches.length) {
-      const suggestions = suggestSearchQueries(keyword, entries.filter((entry) => sources.allowed(entry, true)), { limit: 5 })
-        .filter((value) => validateQuery(value, config.security).ok)
-        .slice(0, 3);
+      const safeEntries = retry ? entries : sources.safeEntries(entries);
+      const search = { profileName: canonicalSubcommand, keyword, file: fileFilter.normalizedFilter, mode, limit, related };
+      const alternatives = pagination?.createSuggestionRow
+        ? findSearchAlternatives({ search, entries: safeEntries, sources, synonyms, plugin: context.plugin, searchCache })
+        : [];
+      // An existing name in another category or file is stronger evidence than a spelling guess.
+      const suggestions = [];
+      if (!alternatives.some((choice) => choice.direct)) {
+        for (const value of suggestSearchQueries(keyword, safeEntries, { limit: 5 })) {
+          if (!validateQuery(value, config.security).ok) continue;
+          if (!lexicalSearchWithStats(value, safeEntries, { mode, synonyms, limit: 1 }).matches.length) continue;
+          suggestions.push(value);
+          if (suggestions.length === 3) break;
+        }
+      }
       await logEvent(interaction, {
         subcommand,
         keyword,
@@ -375,15 +448,14 @@ export async function handleSearchInteraction({
       const buttons = pagination?.createSuggestionRow?.({
         ...session,
         suggestions,
-        search: { profileName: canonicalSubcommand, file: fileFilter.normalizedFilter, mode, limit, related },
+        search,
+        alternatives,
       });
-      const suggestionText = buttons
-        ? "\n**Did you mean?** Choose a correction to search privately."
-        : suggestions.length
-          ? `\nDid you mean: ${suggestions.map((suggestion) => `\`${sanitizeForDisplay(suggestion)}\``).join(", ")}?`
-          : "";
+      const fileHint = search.file ? ` in \`${sanitizeForDisplay(search.file)}\`` : "";
+      const category = `\`${context.plugin.label}\` \`${canonicalSubcommand}\``;
+      const hint = noMatchHint(suggestions, alternatives, buttons);
       await interaction.editReply({
-        content: `No ${profile.entryLabel ?? "entries"} matched \`${sanitizeForDisplay(keyword)}\` in the \`${context.plugin.label}\` \`${canonicalSubcommand}\` profile${fileFilter.normalizedFilter ? ` with file filter \`${sanitizeForDisplay(fileFilter.normalizedFilter)}\`` : ""}.${suggestionText}`,
+        content: `No ${profile.entryLabel ?? "entries"} matched \`${sanitizeForDisplay(keyword)}\`${fileHint} (${category}).\n${hint}`,
         ...(buttons ? { components: [buttons] } : {}),
         allowedMentions: NO_MENTIONS,
       });

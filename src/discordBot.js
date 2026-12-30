@@ -280,7 +280,7 @@ export function createInteractionHandler(config, searchCache, versionService, de
   }
 
   function logEvent(interaction, payload) {
-    // Corrections can originate from a private summary. Keep even cooldown denials aggregate-only.
+    // Retries can originate from a private summary. Keep even cooldown denials aggregate-only.
     if (pagination.isSearchAction?.(interaction)) {
       return logger.info("discord.suggestion_search", { outcome: payload.outcome });
     }
@@ -382,7 +382,7 @@ export function createInteractionHandler(config, searchCache, versionService, de
       result = pagination.resolveSearchAction(interaction, access);
       logger.info("discord.lookup_action", { status: result.status, action: result.action ?? "none" });
       if (result.action === "suggestion" && result.status === "ok") {
-        // A correction starts a real search and also counts against the slash command budgets.
+        // A retry starts a real search and also counts against the slash command budgets.
         const budget = rateLimiter.checkMany([
           {
             key: `user:${interaction.user.id}`,
@@ -1282,12 +1282,12 @@ export function createInteractionHandler(config, searchCache, versionService, de
     await runSearch(interaction, context, subcommand);
   }
 
-  function runSearch(interaction, context, subcommand, correction) {
+  function runSearch(interaction, context, subcommand, retry) {
     return handleSearchInteraction({
       interaction,
       subcommand,
       canonicalSubcommand: resolveCanonicalSubcommand(subcommand),
-      correction,
+      retry,
       context,
       config,
       searchCache,

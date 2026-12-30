@@ -99,6 +99,7 @@ Support members can browse search examples, options, files, stats and versions. 
 - `mode:broad` includes partial matches on individual terms. Use `mode:whole` for word boundaries.
 - A complete token such as `%cmi_user_balance%`, `{amount}` or `[playername]` matches its definition first, then literal uses if there is no definition. If neither exists, the bot can suggest a nearby token with the same delimiters. Suggestions stay within the current plugin, search category and file filter.
 - If Discord shows **Did you mean?**, click a correction to search privately. The retry keeps the original plugin, category, file, mode, page size and `related` option. It leaves the original message in place and skips AI generation, even if the original lookup requested a summary.
+- When a search has no matches, **Try broad search** looks for individual words in the same category and selected file. A category button keeps the original keyword and mode. For example, entering `cmi.command.balance` under CMI commands offers **Search permissions**. With a file selected, **Search all config files** clears that filter only when you click it. Each button opens a private reply.
 - `limit:1-15` controls most result lists and defaults to `DEFAULT_RESULT_LIMIT`.
 - CMI `material` supports up to 25 results and defaults to 25.
 - `file:<name>` restricts config results to a valid indexed file in the active context.
@@ -310,7 +311,9 @@ Discord responsibilities are separated under `src/discord/`: command schema and 
 
 Keep new Discord presentation or routing behavior in the matching focused module instead of growing the central interaction handler. `npm run check` syntax-checks both top-level source files and every `src/discord/*.js` module before running the tests.
 
-When a valid lookup has no useful result, Discord and the local lookup command can offer up to three conservative “Did you mean?” alternatives. Suggestions come from indexed keys and YAML paths within the selected plugin, profile and file filter. Discord checks each correction against the query rules and runs a new search only when the requester clicks a button. The first correction can run immediately. Repeated corrections share a separate cooldown of the same duration as a normal lookup and count toward both command and interaction limits.
+Discord and the local lookup command can suggest up to three spelling corrections from indexed keys and YAML paths within the selected plugin, profile and file filter. Discord checks the current plugin’s cached entries before offering a retry. A matching name in another available category or config file takes priority over spelling guesses. When no retry has matches, the reply points to `/lookup help`.
+
+Only the requester can run a retry. Each click rechecks access and query rules, keeps the original message in place and skips AI generation. The first retry can run immediately. Repeated retries in a category share a separate cooldown of the same duration as a normal lookup and count toward both command and interaction limits.
 
 Discord autocomplete caches each profile’s metadata index and the latest file selection separately. A cache reload invalidates both. Matching follows the same filename and relative path rules as a config search. If several files share a name, choose the full path to narrow the suggestions to one file. Autocomplete never reads entry values or comments, records partial text in audit logs, or returns choices to a member, channel, or guild that fails the normal lookup access checks.
 
@@ -495,7 +498,7 @@ npm run remote:ai-status
 - `file:` only resolves against files already indexed in the active plugin profile.
 - `/lookup files` never reads from a user-supplied path or returns file contents.
 - Autocomplete fails closed for unauthorized contexts and derives choices only from safe cached metadata, never values, comments, partial-query logs, or arbitrary filesystem reads.
-- Pagination, correction buttons and related menus share bounded sessions. Random session IDs contain no query, user, route or path data. Each click rechecks the owner, support role, guild, channel, plugin and cache generation. Sessions expire automatically. Reloads invalidate earlier results.
+- Pagination, retry buttons and related menus share bounded sessions. Random session IDs contain no query, user, route or path data. Each click rechecks the owner, support role, guild, channel, plugin and cache generation. Sessions expire automatically. Reloads invalidate earlier results.
 - Expanded YAML is materialized only from the already-indexed in-memory snapshot, never from a user-selected path or a new filesystem read. Replies are private, attachment size is capped, non-empty credential-like values are redacted, and unsafe or credential-like paths receive no expansion control.
 - Pinned source links require a full deployed commit and a safe path beneath the active plugin or shared root; short revisions, mutable branches, private hosts, traversal, and credential-like targets produce no link.
 - A sliding-window limit follows each user across every subcommand, so switching commands cannot bypass throttling.

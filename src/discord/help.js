@@ -83,6 +83,7 @@ function searchOptions(config, plugin, canSummarize) {
   }
   lines.push(
     "Click a **Did you mean?** button to retry privately with the same filters and no AI summary.",
+    "If there’s a match elsewhere, retry privately in another category or across all config files. **Try broad search** keeps your file filter.",
     "`related:true` adds matching references across supported profiles. Nearby YAML entries appear first.",
     "Choose a related entry to open it privately. The YAML menu shows the full block and surrounding lines.",
   );

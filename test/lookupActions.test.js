@@ -198,3 +198,80 @@ test("blocked corrections, unsafe paths and ordinary results do not gain control
   assert.deepEqual((await lookup("config", { keyword: "BalanceSecrett", file: "token.yml" })).suggestions, []);
   assert.deepEqual((await lookup("command", { keyword: "balance" })).controls, []);
 });
+
+test("a broader match is offered privately without losing the selected file or requesting AI", async (t) => {
+  const { lookup, click, audit } = await setup(t);
+  const miss = await lookup("config", {
+    keyword: "teleport radius", file: "Chat.yml", mode: "exact", related: true, summary: true,
+  });
+  assert.match(miss.content, /No YAML entries matched/);
+  const broad = miss.controls.find((item) => item.label === "Try broad search");
+  assert.ok(broad);
+  assert.doesNotMatch(broad.custom_id, /teleport|Chat\.yml|requester/);
+  const result = await click(broad);
+  assert.match(result.content, /Teleport: true/);
+  assert.doesNotMatch(result.content, /Teleport: false|Other\.yml/);
+  assert.ok(result.related);
+  assert.doesNotMatch(await audit(), /teleport|Chat\.yml/i);
+});
+
+test("a file miss can explicitly search all config files without exposing unsafe matches", async (t) => {
+  const { lookup, click } = await setup(t);
+  const miss = await lookup("config", { keyword: "balance", file: "Chat.yml" });
+  assert.match(miss.content, /Chat\.yml/);
+  assert.deepEqual(miss.controls.map((item) => item.label), ["Search all config files"]);
+  const reply = await click(miss.controls[0]);
+  assert.match(reply.content, /BalanceFormat: decimal/);
+  assert.doesNotMatch(reply.content, /BalanceSecret|token\.yml|dummy-sensitive-value/);
+});
+
+test("a category retry prefers a matching permission node over a mention in another category", async (t) => {
+  const { lookup, click, entries } = await setup(t);
+  entries.config.push(...extractEntriesFromText("Require: cmi.command.balance", "CMIPlugin/CMI/settings.yml"));
+  const miss = await lookup("cmd", { keyword: "cmi.command.balance", related: true });
+  assert.match(miss.content, /No command entries matched/);
+  const [button] = miss.controls;
+  assert.equal(button.label, "Search permissions");
+  assert.doesNotMatch(miss.content, /Did you mean/);
+  assert.doesNotMatch(JSON.stringify(button), /cmi\.command\.balance|permissions\.log/);
+  const result = await click(button);
+  assert.match(result.content, /Read money balance/);
+  assert.doesNotMatch(result.content, /Require:/);
+  assert.ok(result.related);
+});
+
+test("a miss with no safe retry gives useful guidance instead of a dead button", async (t) => {
+  const { config, lookup } = await setup(t);
+  config.security.lookupCooldownSeconds = 0;
+  config.plugins.cmi.commandAvailability.placeholder = "coming_soon";
+  for (const keyword of ["%cmi_user_balance%", "BalanceSecret", "xxunknownxx"]) {
+    const miss = await lookup("cmd", { keyword, mode: "broad" });
+    assert.deepEqual(miss.controls, []);
+    assert.match(miss.content, /\/lookup help/);
+    assert.doesNotMatch(miss.content, /token\.yml|Search placeholders/);
+  }
+});
+
+test("whole-word searches avoid spelling buttons for partial keys that would miss again", async (t) => {
+  const { lookup } = await setup(t);
+  const miss = await lookup("config", { keyword: "balnace", file: "config.yml", mode: "whole" });
+  assert.deepEqual(miss.controls, []);
+  assert.match(miss.content, /\/lookup help/);
+});
+
+test("category buttons recheck access, category availability and the current snapshot before retrying", async (t) => {
+  const { lookup, click, config, reload } = await setup(t);
+  const miss = await lookup("cmd", { keyword: "%cmi_user_balance%" });
+  assert.deepEqual(miss.controls.map((item) => item.label), ["Search placeholders"]);
+  const [button] = miss.controls;
+  assert.match((await click(button, { user: { id: "another" } })).content, /belong/);
+  assert.match((await click(button, { member: { roles: { cache: [] } } })).content, /belong/);
+  assert.match((await click(button, { channelId: "other" })).content, /not valid/);
+  config.plugins.cmi.commandAvailability.placeholder = "coming_soon";
+  assert.match((await click(button)).content, /being worked on/);
+  config.plugins.cmi.commandAvailability.placeholder = "ready";
+  delete config.plugins.cmi.profiles.placeholder;
+  assert.match((await click(button)).content, /not a feature|no longer valid/);
+  reload();
+  assert.match((await click(button)).content, /cache changed/);
+});

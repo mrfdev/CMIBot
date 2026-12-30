@@ -4,6 +4,7 @@ This file records material LookupBot changes by ship date. User-facing examples 
 
 ## 2026-12-30
 
+- When a lookup has no matches, retry privately with a broader search, another category or all config files. The bot checks for matches before offering each option.
 - Click a spelling suggestion to retry a lookup privately with the same filters.
 - Use the `related:true` menu to open an exact permission, config setting, placeholder or other reference privately from the current page.
 - Check README and Discord help examples offline after data refreshes and before deployment. Report the plugin and example when a lookup is invalid or returns no matches.
