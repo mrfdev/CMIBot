@@ -10,6 +10,7 @@ import { createVersionService } from "../src/versionCatalog.js";
 import { describeFailure, upstreamFailureCode, UpstreamHttpError } from "../src/upstreamResilience.js";
 import { readBoundedResponseBytes, readBoundedResponseJson } from "../src/upstreamResponse.js";
 import { verifyVaultHooks } from "./cmi-vault.mjs";
+import { macNameTableWarning, verifyMacProbeJar } from "./paper-launcher.mjs";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
 import { readRuntimeCompatibility, runtimeServerPaths } from "./runtime-compatibility.mjs";
 import { readPluginMetadata } from "./version-catalog.mjs";
@@ -369,14 +370,23 @@ export async function verifyExport(root, plan, catalog, { firstBootOnly = false 
       throw new Error(`${item.label} JAR changed during the refresh.`);
     }
   }
-  verifyStartup(await fs.readFile(path.join(serversRoot, "refresh-last.log"), "utf8"), expected);
+  const refresh = await fs.readFile(path.join(serversRoot, "refresh-last.log"), "utf8");
+  verifyStartup(refresh, expected);
+  const needsTable = plan.probeMacNameTable && macNameTableWarning(refresh, catalog.paper.build, false);
+  if (plan.probeMacNameTable) {
+    await verifyMacProbeJar(plan, catalog.paper, templateDirectory, serverDirectory, needsTable);
+  }
   if (!firstBootOnly) {
     const smoke = await fs.readFile(path.join(serversRoot, "smoke-java27-last.log"), "utf8");
     verifyStartup(smoke, expected);
     if (plan.luckPermsNeedsMutation !== undefined && /WARNING: Final field .* by class me\.lucko\.luckperms\./.test(smoke)) {
       throw new Error("LuckPerms still reports a final-field mutation on the verification boot.");
     }
+    if (plan.probeMacNameTable && macNameTableWarning(smoke, catalog.paper.build, needsTable)) {
+      throw new Error("OSHI still reports a macOS name warning on the verification boot.");
+    }
   }
+  return needsTable;
 }
 
 function runCheck(root, script) {
@@ -406,23 +416,30 @@ async function replaceManifest(file, expected, contents) {
 export async function checkAndPromoteDownloads(root, plan, catalog, check = runCheck) {
   for (const script of ["check", "check:paper"]) await check(root, script);
   const item = plan.daily && plan.candidates.find((entry) => entry.id === "luckperms");
-  if (!item) return smokeAndPromote(root, plan, catalog, check);
+  if (!item && !plan.probeMacNameTable) return smokeAndPromote(root, plan, catalog, check);
 
-  if (typeof plan.luckPermsNeedsMutation !== "boolean" || item.source?.href !== officialArtifact(item) ||
-      item.jar !== `LuckPerms-Bukkit-${item.version}.jar` || sha256(item.bytes) !== item.sha256) {
+  if (item && (typeof plan.luckPermsNeedsMutation !== "boolean" || item.source?.href !== officialArtifact(item) ||
+      item.jar !== `LuckPerms-Bukkit-${item.version}.jar` || sha256(item.bytes) !== item.sha256)) {
     throw new Error("Missing LuckPerms probe or unverified candidate.");
   }
   // Verify the exact installed bytes, full plugin inventory and first boot before
   // granting anything to the second JVM. The normal smoke command reads this file.
-  await verifyExport(root, plan, catalog, { firstBootOnly: true });
+  const needsTable = await verifyExport(root, plan, catalog, { firstBootOnly: true });
   const file = path.join(root, "runtime-exporter/compatibility.json");
   const original = await fs.readFile(file, "utf8");
   const next = JSON.parse(original);
   if (!isDeepStrictEqual(next, plan.compatibility)) throw new Error("Compatibility manifest changed during refresh.");
-  if (plan.luckPermsNeedsMutation) next.luckPermsFinalFieldMutation = { jar: item.jar, sha256: item.sha256 };
-  else delete next.luckPermsFinalFieldMutation;
+  if (item) {
+    if (plan.luckPermsNeedsMutation) next.luckPermsFinalFieldMutation = { jar: item.jar, sha256: item.sha256 };
+    else delete next.luckPermsFinalFieldMutation;
+    console.log(`[refresh] LuckPerms ${item.version}: verifying ${plan.luckPermsNeedsMutation ? "the final-field grant" : "Java defaults"}.`);
+  }
+  if (plan.probeMacNameTable) {
+    if (needsTable) next.macOs27NameTable = { paperBuild: catalog.paper.build, sha256: plan.paperSha256 };
+    else delete next.macOs27NameTable;
+    console.log(`[refresh] Paper ${catalog.paper.build}: verifying ${needsTable ? "the macOS 27 name table" : "the standard launcher"}.`);
+  }
   const proposed = isDeepStrictEqual(next, plan.compatibility) ? original : JSON.stringify(next, null, 2) + "\n";
-  console.log(`[refresh] LuckPerms ${item.version}: verifying ${plan.luckPermsNeedsMutation ? "the final-field grant" : "Java defaults"}.`);
   if (proposed !== original) await replaceManifest(file, original, proposed);
   try {
     await smokeAndPromote(root, plan, catalog, check, next);

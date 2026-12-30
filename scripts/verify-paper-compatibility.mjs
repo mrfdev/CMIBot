@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,9 +31,9 @@ async function pathExists(candidate) {
   }
 }
 
-async function sha256File(candidate) {
+export async function sha256File(candidate) {
   const digest = crypto.createHash("sha256");
-  digest.update(await fs.readFile(candidate));
+  for await (const chunk of createReadStream(candidate)) digest.update(chunk);
   return digest.digest("hex");
 }
 

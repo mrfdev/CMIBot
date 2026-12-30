@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildRuntimeExporter } from "./build-runtime-exporter.mjs";
 import { isExcludedSnapshotPath, isGeneratedSource } from "../src/snapshotPolicy.js";
+import { shouldProbeMacNameTable } from "./paper-launcher.mjs";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
 import { writeGeneratedJarIndexes } from "./plugin-jar-indexes.mjs";
 import {
@@ -302,7 +303,7 @@ async function main() {
     args.includes("--downloads") ? await scanDownloads(workspaceRoot) : null;
   if (plan) {
     console.log("[refresh] Plugin update plan", JSON.stringify(summary(plan)));
-    await verifyServer(templateDirectory, compatibility, { requireApi: false });
+    plan.paperSha256 = await verifyServer(templateDirectory, compatibility, { requireApi: false });
     if (!daily) await verifyDownloads(workspaceRoot, plan);
     const age = Date.now() - Date.parse(plan.catalog.generatedAt);
     if (daily && !plan.candidates.length && compatibility.paperBuild === plan.catalog.paper.build &&
@@ -347,8 +348,10 @@ async function main() {
         `${compatibility.paperChannel} with ${javaBinary} (${javaVersion.version}, ${javaVersion.vendor})...`,
     );
     const probe = daily && plan.candidates.find((item) => item.id === "luckperms");
+    if (shouldProbeMacNameTable(plan, javaVersion)) plan.probeMacNameTable = true;
     const smoke = await runPaperSmoke({
       serverDirectory, javaBinary, javaVersion, compatibility, exporterTimeoutMs,
+      probeMacNameTable: plan?.probeMacNameTable,
       probeLuckPerms: probe?.jar,
       logPath: path.join(serversRoot, "refresh-last.log"),
     });

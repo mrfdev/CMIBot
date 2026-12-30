@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { runPaperSmoke } from "../scripts/smoke-paper-runtime.mjs";
-import { needsMacNameTable } from "../scripts/paper-launcher.mjs";
+import { needsMacNameTable, shouldProbeMacNameTable } from "../scripts/paper-launcher.mjs";
 
 async function smokeFixture(t, mode) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cmibot-paper-smoke-"));
@@ -208,8 +208,23 @@ test("Paper uses the existing EULA file without a command-line override", async 
   assert.equal(await fs.readFile(file, "utf8"), original);
 });
 
+const mac = { osName: "Mac OS X", osVersion: "27.2.1", feature: 27, vendor: "Oracle Corporation" };
+
+test("only daily stable Paper 26.3 upgrades on macOS 27 recheck the launcher", () => {
+  const compatibility = { paperVersion: "26.3", paperChannel: "STABLE", paperBuild: 278 };
+  const plan = { daily: true, compatibility, catalog: { paper: { build: 277 } } };
+  assert.equal(shouldProbeMacNameTable(plan, mac), true);
+  assert.equal(shouldProbeMacNameTable(null, mac), false);
+  assert.equal(shouldProbeMacNameTable({ ...plan, daily: false }, mac), false);
+  for (const change of [{ paperBuild: 277 }, { paperBuild: 276 }, { paperChannel: "BETA" }, { paperVersion: "26.4.1" }]) {
+    assert.equal(shouldProbeMacNameTable({ ...plan, compatibility: { ...compatibility, ...change } }, mac), false);
+  }
+  for (const change of [{ osName: "Linux" }, { osVersion: "28.1" }, { feature: 25 }]) {
+    assert.equal(shouldProbeMacNameTable(plan, { ...mac, ...change }), false);
+  }
+});
+
 test("the macOS name fix is limited to Paper 26.3 on macOS 27 with the affected OSHI bundle", () => {
-  const mac = { osName: "Mac OS X", osVersion: "27.2.1" };
   const metadata = "Main-Class: io.papermc.paperclip.Main\r\n\nsha\tcom.github.oshi:oshi-core:6.9.0\tpath.jar\n";
   assert.equal(needsMacNameTable("26.3", mac, metadata), true);
   assert.equal(needsMacNameTable("26.3", { ...mac, osVersion: "27.0" }, metadata), true);
@@ -220,6 +235,23 @@ test("the macOS name fix is limited to Paper 26.3 on macOS 27 with the affected 
   assert.equal(needsMacNameTable("26.4", mac, metadata), false);
   assert.equal(needsMacNameTable("26.3", mac, metadata.replace("6.9.0", "7.3.2")), false);
   assert.equal(needsMacNameTable("26.3", mac, metadata.replace("paperclip.Main", "another.Main")), false);
+});
+
+test("new Paper builds and daily probes always start with the standard JAR on macOS 27", async (t) => {
+  const { options, args } = await smokeFixture(t, "success");
+  const { compatibility } = options;
+  const sha256 = createHash("sha256").update("paper").digest("hex");
+  await fs.writeFile(path.join(options.serverDirectory, compatibility.paperJar), "paper");
+  Object.assign(compatibility, { paperVersion: "26.3", paperChannel: "STABLE", paperBuild: 278 });
+  options.javaVersion = mac;
+  for (const pin of [undefined, { paperBuild: 277, sha256 }, { paperBuild: 278, sha256: "0".repeat(64) }]) {
+    compatibility.macOs27NameTable = pin;
+    await runPaperSmoke(options);
+    assert.ok(args().includes("-jar"));
+  }
+  compatibility.macOs27NameTable = { paperBuild: 278, sha256 };
+  await runPaperSmoke({ ...options, probeMacNameTable: true });
+  assert.ok(args().includes("-jar"));
 });
 
 test("missing or disabled EULA settings stop the test before launching or writing config", async (t) => {

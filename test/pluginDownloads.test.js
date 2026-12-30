@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -272,27 +273,122 @@ const startup = "[CMI] Enabling CMI v9.8.12.4\nDone (1.0s)!\n" +
   "[Vault] Economy: CMIEconomy [CMIEconomy]\n[Vault] Permission: LuckPerms [LuckPerms, SuperPerms]\n" +
   "[LookupRuntimeExporter] LOOKUP_EXPORT_COMPLETE entries=23 warnings=0\nStopping server\n";
 
-async function dailyLuckPerms(t) {
+const bootstrap = "[12:34:56 INFO]: [bootstrap] Running Java 27 (Oracle Corporation) on Mac OS X 27.2.1 (aarch64)\n" +
+  "[12:34:56 INFO]: [bootstrap] Loading Paper 26.3-278-ver/26.3@abc for Minecraft 26.3\n";
+const macWarning = "[12:34:57 WARN]: [oshi.software.os.mac.MacOperatingSystem] Unable to parse version 27.2 to a codename.\n";
+const macMapping = "[smoke] Added missing OSHI mapping for macOS 27 Golden Gate.\n";
+
+async function dailyPaper(t, { oshi = "6.9.0", upgradeLuckPerms = false } = {}) {
+  const paperJar = "Paper-26.3.jar";
+  const state = await dailyLuckPerms(t, {
+    upgrade: upgradeLuckPerms,
+    paper: { paperJar, paperBuild: 278, macOs27NameTable: { paperBuild: 277, sha256: "1".repeat(64) } },
+  });
+  const { root, clone, template, plan, target } = state;
+  const source = path.join(root, "source");
+  const jar = path.join(clone, "..", paperJar);
+  await fs.mkdir(path.join(source, "META-INF"));
+  await fs.writeFile(path.join(source, "META-INF/MANIFEST.MF"), "Main-Class: io.papermc.paperclip.Main\n");
+  await fs.writeFile(path.join(source, "META-INF/libraries.list"), `sha\tcom.github.oshi:oshi-core:${oshi}\tpath.jar\n`);
+  execFileSync("zip", ["-q", jar, "META-INF/MANIFEST.MF", "META-INF/libraries.list"], { cwd: source });
+  await fs.copyFile(jar, path.join(template, "..", paperJar));
+  const sha256 = createHash("sha256").update(await fs.readFile(jar)).digest("hex");
+  target.paper = { ...target.paper, build: 278, jar: paperJar, sha256 };
+  await fs.writeFile(path.join(root, "data/versions.json"), JSON.stringify(target));
+  return { ...state, plan: { ...plan, probeMacNameTable: true, paperSha256: sha256 }, jar };
+}
+
+test("a Paper-only upgrade pins the new build and digest when stock startup reports the OSHI warning", async (t) => {
+  const { root, plan, target, file, original, refresh, smoke, log } = await dailyPaper(t);
+  await fs.writeFile(refresh, bootstrap + macWarning + log);
+  const expected = { ...JSON.parse(original), macOs27NameTable: { paperBuild: 278, sha256: target.paper.sha256 } };
+  await checkAndPromoteDownloads(root, plan, target, async (_, script) => {
+    if (script !== "smoke:java27") return;
+    assert.deepEqual(JSON.parse(await fs.readFile(file)), expected);
+    await fs.writeFile(smoke, macMapping + bootstrap + log);
+  });
+  assert.deepEqual(JSON.parse(await fs.readFile(file)), expected);
+});
+
+test("clean stock startup drops the macOS pin even with the same OSHI version or unrelated plugin warnings", async (t) => {
+  for (const oshi of ["6.9.0", "7.3.2"]) {
+    const { root, plan, target, file, original, refresh, smoke, log } = await dailyPaper(t, { oshi });
+    await fs.writeFile(refresh, bootstrap + macWarning.replace("WARN]: ", "WARN]: [Other] ") + log);
+    await fs.writeFile(smoke, bootstrap + log);
+    await checkAndPromoteDownloads(root, plan, target, async () => {});
+    const expected = JSON.parse(original);
+    delete expected.macOs27NameTable;
+    assert.deepEqual(JSON.parse(await fs.readFile(file)), expected);
+  }
+});
+
+test("mismatched startup, ambiguous OSHI evidence or a failed second boot preserve the previous macOS decision", async (t) => {
+  const { root, plan, target, file, original, refresh, smoke, log } = await dailyPaper(t);
+  for (const first of [bootstrap.replace("278", "277"), macMapping + bootstrap, bootstrap + macWarning.replace("27.2", "28.1")]) {
+    await fs.writeFile(refresh, first + log);
+    await assert.rejects(checkAndPromoteDownloads(root, plan, target, async (_, script) => {
+      assert.notEqual(script, "smoke:java27");
+    }), /macOS|OSHI/);
+    assert.equal(await fs.readFile(file, "utf8"), original);
+  }
+  for (const [first, second] of [[macWarning, bootstrap], [macWarning, macMapping + bootstrap + macWarning],
+    ["", bootstrap + macWarning], ["", macMapping + bootstrap]]) {
+    await fs.writeFile(refresh, bootstrap + first + log);
+    await fs.writeFile(smoke, second + log);
+    await assert.rejects(checkAndPromoteDownloads(root, plan, target, async () => {}), /macOS|OSHI/);
+    assert.equal(await fs.readFile(file, "utf8"), original);
+  }
+});
+
+test("the macOS probe rejects a changed Paper JAR or a warning from an unreviewed bundle", async (t) => {
+  for (const oshi of ["6.9.0", "7.3.2"]) {
+    const { root, plan, target, file, original, refresh, log, jar } = await dailyPaper(t, { oshi });
+    await fs.writeFile(refresh, bootstrap + macWarning + log);
+    if (oshi === "6.9.0") await fs.appendFile(jar, "changed");
+    await assert.rejects(checkAndPromoteDownloads(root, plan, target, async (_, script) => {
+      assert.notEqual(script, "smoke:java27");
+    }), oshi === "6.9.0" ? /Paper JAR changed/ : /unsupported.*OSHI/i);
+    assert.equal(await fs.readFile(file, "utf8"), original);
+  }
+});
+
+test("simultaneous Paper and LuckPerms decisions roll back together when the second boot fails", async (t) => {
+  const { root, plan, target, file, item, original, template, refresh, log } = await dailyPaper(t, { upgradeLuckPerms: true });
+  plan.luckPermsNeedsMutation = true;
+  await fs.writeFile(refresh, bootstrap + macWarning + log);
+  await assert.rejects(checkAndPromoteDownloads(root, plan, target, async (_, script) => {
+    if (script !== "smoke:java27") return;
+    const proposed = JSON.parse(await fs.readFile(file));
+    assert.equal(proposed.luckPermsFinalFieldMutation.sha256, item.sha256);
+    assert.equal(proposed.macOs27NameTable.sha256, target.paper.sha256);
+    throw new Error("forced failure");
+  }), /forced failure/);
+  assert.equal(await fs.readFile(file, "utf8"), original);
+  assert.deepEqual(await fs.readdir(template), [lp.jar]);
+});
+
+async function dailyLuckPerms(t, { paper = {}, upgrade = true } = {}) {
   const { root, template, clone, jar, downloads, catalog, pin } = await fixture(t, [lp]);
   const file = path.join(root, "runtime-exporter/compatibility.json");
-  await pin({ luckPermsFinalFieldMutation: { jar: lp.jar, sha256: "1".repeat(64) } });
+  await pin({ ...paper, luckPermsFinalFieldMutation: { jar: lp.jar, sha256: "1".repeat(64) } });
   const original = await fs.readFile(file, "utf8");
   const name = "LuckPerms-Bukkit-5.5.107.jar";
   await jar("../official.jar", "5.5.107", { name: "LuckPerms" });
   const bytes = await fs.readFile(path.join(root, "official.jar"));
   const url = "https://download.luckperms.net/1694/bukkit/loader/" + name;
   const plan = await prepareDailyUpdates(root, { downloads, request: async (target) => {
-    if (target === lp.versionSource.url) return Response.json({ version: "5.5.107", downloads: { bukkit: url } });
+    if (target === lp.versionSource.url) return Response.json({ version: upgrade ? "5.5.107" : lp.version, downloads: { bukkit: url } });
     assert.equal(target, url);
     return new Response(bytes);
   } });
   const [item] = plan.candidates;
-  const target = { ...catalog, plugins: [{ ...lp, version: item.version, jar: name }] };
+  assert.equal(Boolean(item), upgrade);
+  const target = { ...catalog, plugins: [item ? { ...lp, version: item.version, jar: name } : lp] };
   await fs.copyFile(path.join(template, lp.jar), path.join(clone, lp.jar));
   await installCandidates(clone, plan);
   await fs.writeFile(path.join(clone, "LookupRuntimeExporter.jar"), "");
   await fs.writeFile(path.join(root, "data/versions.json"), JSON.stringify(target));
-  const log = startup.replace("[CMI] Enabling CMI v9.8.12.4", "[LuckPerms] Enabling LuckPerms v5.5.107");
+  const log = startup.replace("[CMI] Enabling CMI v9.8.12.4", `[LuckPerms] Enabling LuckPerms v${target.plugins[0].version}`);
   const refresh = path.join(root, "servers/refresh-last.log");
   const smoke = path.join(root, "servers/smoke-java27-last.log");
   await fs.writeFile(refresh, log);

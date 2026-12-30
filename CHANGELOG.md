@@ -4,6 +4,7 @@ This file records material LookupBot changes by ship date. User-facing examples 
 
 ## 2026-12-30
 
+- Recheck macOS 27 detection on each daily stable Paper 26.3 upgrade. Keep the name table only for a verified build that needs it and remove it when standard startup succeeds twice.
 - Check each verified LuckPerms upgrade during the daily refresh and automatically update or remove its Java compatibility hash after testing both boots.
 - Run Paper exports on loopback with temporary settings, omit the unused Vector module and enable Java 27 final-field updates for the test JVM only when the reviewed LuckPerms 5.5.106 JAR matches. Count JVM warnings in the smoke summary.
 - Preserve the test template's EULA file and supply the missing macOS 27 name to Paper 26.3 during clean refreshes and smoke tests.

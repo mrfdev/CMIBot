@@ -407,7 +407,9 @@ The [daily refresh](docs/daily-plugin-refresh.md) tests each verified LuckPerms 
 
 The operator manages `eula.txt` in the test template. The refresh copies it unchanged. Startup requires an existing `eula=true` setting and stops if the file is absent or disabled. The runner never writes the setting or passes [Paper's EULA override](https://docs.papermc.io/paper/reference/system-properties/#commojangeulaagree).
 
-On macOS 27, Paper 26.3 bundles OSHI 6.9.0, whose version table lacks the [Golden Gate name](https://support.apple.com/en-us/109033). The test runner compiles a temporary Java 25 launcher with the installed Oracle compiler. It runs the original Paperclip entry point on Oracle JDK 27 and gives OSHI a copy of the table with the missing name added. Paper and OSHI JARs, the reported OS version and logging settings stay unchanged. Other systems and bundles use the standard launch. Remove the workaround once the maintained Paper release includes [OSHI's upstream fix](https://github.com/oshi/oshi/pull/3358).
+Some Paper 26.3 builds bundle OSHI 6.9.0, whose version table lacks the [macOS 27 Golden Gate name](https://support.apple.com/en-us/109033). On macOS 27, the daily refresh tries each new stable 26.3 build with the standard launcher first. If OSHI reports the missing name, the runner tests a temporary Java 25 launcher on Oracle JDK 27. It supplies the missing name to OSHI without changing either JAR, the reported OS version or logging settings.
+
+The [two startup checks](docs/daily-plugin-refresh.md#macos-27-detection) keep the workaround only for the verified Paper build and SHA-256 in `macOs27NameTable`. Once the standard launch works on both boots, the refresh removes that setting automatically. Unchanged builds reuse the verified decision.
 
 `npm run check` performs syntax plus offline compatibility drift validation. `npm run check:paper` additionally contacts Paper's official Fill API and fails if the pinned build is no longer the latest stable 26.3 build.
 

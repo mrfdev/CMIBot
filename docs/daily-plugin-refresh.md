@@ -31,6 +31,15 @@ Run `npm run refresh:data -- --daily` once for the whole batch. When a refresh i
 
 Both runs load only the SHA-256-pinned CMI-Vault JAR from `companions/` and temporarily enable CMI economy. Before export, `vault-info` must report `CMIEconomy` and `LuckPerms` as the economy and permission providers. Missing Vault hooks and Paper errors block promotion. After shutdown, confirm the exported CMI config retains the fresh-install `Economy.Enabled: false` default. Keep the injector and proxy JARs out of `plugins/`. This checks startup, metadata export and shutdown. It does not exercise gameplay.
 
+### macOS 27 detection
+
+On macOS 27, stage the verified higher stable 26.3 build in the template and compatibility manifest. Leave `data/versions.json` at the previous build until the export regenerates it. The daily command compares those build numbers even when no plugins changed.
+
+1. The clean export uses the standard Paper launcher. In `servers/refresh-last.log`, only OSHI's macOS 27 codename warning qualifies for the workaround. The runner checks the build, host, verified Paper SHA-256, Paperclip entry point and affected OSHI 6.9.0 bundle before trying the name table.
+2. The verification boot must show the expected launcher and no codename warning in `servers/smoke-java27-last.log`. If the workaround was needed, check for the added mapping and the new build and SHA-256 in `macOs27NameTable`. Two clean standard boots remove that field.
+
+Both checks use the existing export and smoke boots. A warning from an unsupported bundle or ambiguous evidence stops promotion for review. The macOS and LuckPerms decisions share one manifest edit and roll back together on failure. Manual runs, other hosts and unchanged builds leave the macOS decision alone.
+
 ### LuckPerms compatibility
 
 Only a verified LuckPerms Bukkit upgrade in `--daily` mode can change `luckPermsFinalFieldMutation` in `runtime-exporter/compatibility.json`. The two existing boots do the work.
@@ -48,6 +57,6 @@ Only a successful batch can replace the template plugin directory. The old direc
 
 Review the generated configs, English locales, indexes and catalog. The [snapshot policy](../src/snapshotPolicy.js) permits selected fresh-install YAML files only. Review any new configuration families before adding them. Keep saves, player caches, transaction logs and custom server examples out even when empty. Check CMI `info.WarmUp`, `command.aliaseditor` and `command.armorstand`. Preserve genuine changes. Follow the normal snapshot procedure for proven generation noise and repeat affected checks after edits. On a failed review restore the backups, including the previous template. Never advance `generatedAt` by hand.
 
-Run `git diff --check`. Stage the reviewed snapshot together with any verified LuckPerms compatibility change and intentional Paper pin changes. Run `git diff --cached --check` and `npm run check:public` on those staged files before committing. Keep downloaded JARs, receipts, backups and logs out of Git. Push over HTTPS, verify the revision, then use `./scripts/remote update` followed by `./scripts/remote deploy`. Deployment already restarts the single managed bot and rolls back on failed health checks. Do not restart a second time.
+Run `git diff --check`. Stage the reviewed snapshot together with any verified LuckPerms or macOS compatibility changes and intentional Paper pin changes. Run `git diff --cached --check` and `npm run check:public` on those staged files before committing. Keep downloaded JARs, receipts, backups and logs out of Git. Push over HTTPS, verify the revision, then use `./scripts/remote update` followed by `./scripts/remote deploy`. Deployment already restarts the single managed bot and rolls back on failed health checks. Do not restart a second time.
 
 Verify the deployed revision, generation timestamp, upgraded plugin versions, the stable Paper 26.3 recommendation and exact JAR link, the optional 26.4.1 build and channel, one connected Discord process and any genuine remaining alerts. Use the existing UpdateAlerts confirmation hook only after a healthy forward deployment. Report plugin and Paper version changes together with any blocked upgrades. An unchanged alert stays quiet through restarts until its reminder is due. Keep genuine alert settings enabled. Keep private details out of notices.
