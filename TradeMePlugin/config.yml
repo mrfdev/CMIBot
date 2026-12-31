@@ -226,6 +226,13 @@ Amounts:
     '2': 100.0
     '3': 10000.0
     '4': 1000000.0
+  # All amounts used for buttons to increase/decrease
+  # Inform players about posibility to use Shift button to rise increment by 10 times
+  Money:
+    '1': 1.0
+    '2': 100.0
+    '3': 10000.0
+    '4': 1000000.0
   Jobs:
     '1': 1.0
     '2': 100.0
@@ -245,6 +252,17 @@ Taxes:
       Amount: 100
     Percentage:
       # Percentage amount of Exp will be taken during transfer
+      # 10.0 means user will receive 10% less money
+      Use: false
+      Amount: 10
+  # Taxes for transfers
+  Money:
+    Fixed:
+      # Fixed amount of Money will be taken during transfer
+      Use: false
+      Amount: 100
+    Percentage:
+      # Percentage amount of Money will be taken during transfer
       # 10.0 means user will receive 10% less money
       Use: false
       Amount: 10
@@ -295,6 +313,16 @@ Buttons:
           OfferOn: EXPERIENCE_BOTTLE
     Residence:
       Offered: LIME_STAINED_GLASS
+    Money:
+      1Amount: GOLD_NUGGET
+      2Amount: GOLD_INGOT
+      3Amount: GOLD_BLOCK
+      4Amount: DIAMOND
+      Offered: GOLD_INGOT
+      Sub:
+        NA:
+          OfferOff: ENDER_PEARL
+          OfferOn: ENDER_EYE
     Jobs:
       1Amount: BONE_MEAL
       2Amount: LIGHT_GRAY_DYE

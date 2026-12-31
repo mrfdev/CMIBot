@@ -138,6 +138,36 @@ TradeModes:
     logList: '&e[name]'
     Limit: '&eSorry cant offer more residences, as &e[playername] &ehas reached max
       allowed limit!'
+  Money:
+    Button:
+      Name: '&2Money increment by &6[amount]'
+      Lore:
+      - '&eLeft click to add'
+      - '&eRight click to take'
+      - '&eHold shift to increase 10 times'
+      - '&eMaximum available: &6[balance]'
+      - '&eCurrent money offer: &6[offer] [taxes]'
+    log: '&e[amount] &7Money'
+    Error: '&e[playername] doesn''t have enough money!'
+    Got: '&eYou have received &6[amount] &emoney'
+    OfferedButton:
+      Name: '&2[player]''s money offer'
+      Lore:
+      - '&eCurent money offer: &6[amount] [taxes]'
+    InLoanTarget: '&eYour offered money amount is to low to get &6[playername] &eout
+      of loan! offer atleast &6[amount]'
+    ChangedOfferTitle: '&8Offered &0[amount] &8money'
+    ChangedOffer: '&6[playername] &ehas changed their money offer to: &6[amount]'
+    ToggleButton:
+      Name: '&2Toggle to money offer'
+      Lore:
+      - '&eCurent money offer: &6[amount] [taxes]'
+    InLoanYou: '&6[playername] &eoffered money amount is to low to get you out of
+      loan!'
+    hardLimit: '&6[playername] &ecant have more than 10,000,000,000,000 money!'
+    Limit: '&eYou don''t have enough money! Amount was set to maximum you can trade:
+      &6[amount]'
+    CantWidraw: '&cCan''t widraw money from player! ([playername])'
   Jobs:
     Button:
       Name: '&2Jobs Exp increment by &6[amount]'

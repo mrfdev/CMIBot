@@ -62,7 +62,10 @@ test("the managed runner rejects an insecure environment before importing the re
       `await import("node:fs/promises").then((fs) => fs.writeFile(${JSON.stringify(markerPath)}, "yes"));\n`,
       "utf8",
     );
-    await fs.writeFile(path.join(projectRoot, ".env"), "DISCORD_TOKEN=private\n", { mode: 0o644 });
+    const environmentPath = path.join(projectRoot, ".env");
+    await fs.writeFile(environmentPath, "TEST_ONLY=1\n", { mode: 0o600 });
+    await fs.chmod(environmentPath, 0o644);
+    assert.equal((await fs.stat(environmentPath)).mode & 0o777, 0o644);
 
     await assert.rejects(
       execFileAsync(process.execPath, [runnerPath], {
