@@ -23,6 +23,7 @@
 - Stage a higher stable Paper 26.3 build without editing the previous catalog or carrying its macOS decision forward by hand. On macOS 27, `--daily` probes the standard launcher first. Review both logs and commit the verified `macOs27NameTable` build and SHA-256 or its removal with the snapshot.
 - Keep the LuckPerms final-field grant confined to the loopback test JVM. It applies to all classpath code in that process. Daily upgrades test the verified official JAR with Java's defaults first. Review the two startup logs and commit the resulting `luckPermsFinalFieldMutation` update or removal with the verified plugin snapshot. Never carry the grant forward based on version alone.
 - The bot's unit tests run on Node.js. Paper integration checks cover startup, metadata export, and shutdown; do not claim interactive gameplay coverage.
+- For a daily refresh, include the runner's final `[refresh] NOTIFY` test server summary in the scheduled task's private NOTIFY result, even on a successful rollout. Combine it with other events. Never repeat unchanged diagnostics from raw logs or forward raw lines. Follow `docs/daily-plugin-refresh.md` for log review and failed runs.
 
 ### Issue tracker
 

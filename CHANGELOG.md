@@ -2,6 +2,10 @@
 
 This file records material LookupBot changes by ship date. User-facing examples intentionally omit private identifiers, infrastructure details, credentials, and host-specific paths.
 
+## 2026-12-31
+
+- Report new test server warnings and errors in the private daily refresh notice. Remember active issues across runs and alert again after recovery or escalation.
+
 ## 2026-12-30
 
 - Recheck macOS 27 detection on each daily stable Paper 26.3 upgrade. Keep the name table only for a verified build that needs it and remove it when standard startup succeeds twice.

@@ -411,6 +411,8 @@ Some Paper 26.3 builds bundle OSHI 6.9.0, whose version table lacks the [macOS 2
 
 The [two startup checks](docs/daily-plugin-refresh.md#macos-27-detection) keep the workaround only for the verified Paper build and SHA-256 in `macOs27NameTable`. Once the standard launch works on both boots, the refresh removes that setting automatically. Unchanged builds reuse the verified decision.
 
+The [daily test server report](docs/daily-plugin-refresh.md#test-server-alerts) flags new warnings and errors from both boots in one private scheduled notification. A recurring problem stays quiet until it clears on a successful refresh and returns. A warning that becomes an error gets a new alert. Manual smoke tests leave this history alone.
+
 `npm run check` performs syntax plus offline compatibility drift validation. `npm run check:paper` additionally contacts Paper's official Fill API and fails if the pinned build is no longer the latest stable 26.3 build.
 
 ## Cache Behavior

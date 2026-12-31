@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { buildRuntimeExporter } from "./build-runtime-exporter.mjs";
+import { watchDailyServerLogs } from "./daily-server-alerts.mjs";
 import { isExcludedSnapshotPath, isGeneratedSource } from "../src/snapshotPolicy.js";
 import { shouldProbeMacNameTable } from "./paper-launcher.mjs";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
@@ -324,6 +325,8 @@ async function main() {
   let backupCreated = false;
   let repositoryBackupEntries = [];
   let refreshCompleted = false;
+  let reportServerIssues;
+  let jarIndexResults;
 
   try {
     if (await pathExists(serverDirectory)) {
@@ -348,6 +351,7 @@ async function main() {
         `${compatibility.paperChannel} with ${javaBinary} (${javaVersion.version}, ${javaVersion.vendor})...`,
     );
     const probe = daily && plan.candidates.find((item) => item.id === "luckperms");
+    if (daily) reportServerIssues = await watchDailyServerLogs(serversRoot);
     if (shouldProbeMacNameTable(plan, javaVersion)) plan.probeMacNameTable = true;
     const smoke = await runPaperSmoke({
       serverDirectory, javaBinary, javaVersion, compatibility, exporterTimeoutMs,
@@ -365,7 +369,7 @@ async function main() {
       console.log(`[refresh] ${result.label}: ${result.fileCount} clean files synchronized`);
     }
 
-    const jarIndexResults = await writeGeneratedJarIndexes(workspaceRoot, serverDirectory);
+    jarIndexResults = await writeGeneratedJarIndexes(workspaceRoot, serverDirectory);
     for (const result of jarIndexResults) {
       console.log(
         `[refresh] ${result.label}: ${result.commandCount} commands, ${result.permissionCount} permissions, and ${result.placeholderCount} placeholders indexed from runtime and jar metadata`,
@@ -412,6 +416,13 @@ async function main() {
       await retainFailedClone();
     }
     process.exitCode = 1;
+  } finally {
+    // Keep alerts independent of promotion and rollback, including on failed boots.
+    try {
+      await reportServerIssues?.({ complete: refreshCompleted, plan, indexResults: jarIndexResults });
+    } catch {
+      console.warn("[refresh] NOTIFY Test server alert check failed. Review the local logs and alert history.");
+    }
   }
 
   if (!refreshCompleted) {
