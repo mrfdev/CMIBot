@@ -8,7 +8,7 @@ import { readPrivateEnvironmentFile } from "../src/privateEnvironment.js";
 import { compareVersions } from "../src/versionComparison.js";
 import { checkDelivery, deliverAnnouncement, draftId, readHistory } from "./announcement-delivery.mjs";
 import { getReleaseNotes, releaseClient } from "./announcement-sources.mjs";
-import { announcementMessages } from "./announcement-view.mjs";
+import { announcementMessages, releaseHighlights } from "./announcement-view.mjs";
 import { PLUGIN_DEFINITIONS } from "./plugin-definitions.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -91,7 +91,7 @@ async function prepare(directory, settings, catalog, ledger, options, request) {
   const pages = announcementMessages(draft).length;
   await write(path.join(directory, "draft-" + id + ".json"), draft);
   return { id, pages, unavailable, versions: draft.releases.map((r) => r.id + "@" + r.version),
-    sources: draft.releases.map((r) => r.source), highlights: draft.releases.map((r) => r.highlights ?? r.items.slice(0, 3)) };
+    sources: draft.releases.map((r) => r.source), highlights: draft.releases.map(releaseHighlights) };
 }
 
 export async function runAnnouncements(args, { directory, identity, api, catalog, request }) {

@@ -4,6 +4,7 @@ This file records material LookupBot changes by ship date. User-facing examples 
 
 ## 2027-01-01
 
+- Show up to five highlights per plugin. Place the link reminder directly above each shortened release’s Changelog button.
 - Prepare manual release announcements from the clean catalog and exact changelogs. Add silent private Highlights previews, optional illustrations, numbered detail pages and a publication record that prevents repeat pings on retry.
 - Let operators prepare pending drafts after a healthy deployment. Publishing to followers requires a separate, explicitly confirmed action.
 

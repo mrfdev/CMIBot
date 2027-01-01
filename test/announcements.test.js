@@ -465,7 +465,7 @@ test("a lost response can be reconciled with exactly one matching post without s
 
 test("a private batch stops before the next page if its audience expands mid-delivery", async () => {
   const ctx = service();
-  ctx.draft = { details: true, releases: [{ ...releases[0], items: ["One", "Two", "Three", "Four"] }] };
+  ctx.draft = { details: true, releases: [{ ...releases[0], items: ["One", "Two", "Three", "Four", "Five", "Six"] }] };
   const post = ctx.api.post;
   ctx.api.post = async (...args) => {
     const message = await post(...args);
@@ -544,14 +544,15 @@ test("importing and checking public history requires a pinned manual author and 
 
 test("the full operator workflow crossposts every approved page, records both versions and mentions CMI once", async t => {
   const { directory, run, writes } = await operator(t);
-  const items = ["Changed the layout", "Added an option", "Fixed chat", "Improved labels"];
+  const items = ["Changed the layout", "Added an option", "Fixed chat", "Improved labels", "Fixed saves", "Updated recipes"];
   const images = ["https://www.spigotmc.org/attachments/example-png.478/"];
   const entries = Object.fromEntries(releases.map((release, i) => [release.id, {
     version: release.version, notes: i ? release : { ...release, items, images }, until: Date.now() + 60_000,
   }]));
   await fs.writeFile(path.join(directory, "cache.json"), JSON.stringify({ entries }), { mode: 0o600 });
   await run("history");
-  const { id, pages } = await run("prepare", "cmi", "cmilib");
+  const { id, pages, highlights } = await run("prepare", "cmi", "cmilib");
+  assert.deepEqual(highlights, [items.slice(0, 5), releases[1].items]);
   assert.equal(pages, 2);
   assert.equal((await run("test", id)).followed, 0);
   assert.equal(writes.length, 2);
@@ -566,10 +567,11 @@ test("the full operator workflow crossposts every approved page, records both ve
   assert.deepEqual(writes.filter(w => w.body).map(w => w.body.allowed_mentions.roles ?? []), [[], [], [snow(5)], []]);
 });
 
-test("detail pages avoid repeating the same three automatic highlights", () => {
-  const items = ["First improvement", "Second improvement", "Third improvement", "Final improvement"];
+test("the first five automatic highlights appear once and detail pages start with the sixth change", () => {
+  const items = ["First fix", "Second fix", "Third fix", "Fourth fix", "Fifth fix", "Final improvement"];
   const messages = render({ details: true, releases: [{ ...releases[0], items }] });
   assert.equal(messages.length, 2);
+  for (const item of items.slice(0, 5)) assert(JSON.stringify(messages[0]).includes(item));
   const copy = JSON.stringify(messages);
   for (const item of items) assert.equal(copy.split(item).length, 2);
   assert(JSON.stringify(messages[1]).includes("Final improvement"));
@@ -591,20 +593,47 @@ test("simultaneous test requests reserve one receipt and private settings must b
   for (const file of await fs.readdir(directory)) assert.equal((await fs.stat(path.join(directory, file))).mode & 0o077, 0);
 });
 
-test("shortened releases show one clear highlights notice per card in the preview and publication", () => {
-  const notice = "These are just the highlights. Open **Changelog** for the full list of changes.";
+test("each shortened list ends with a notice directly above its own Changelog button", () => {
+  const notice = "These are just a few highlights. Check the **Changelog** for the full list.";
+  const items = ["First fix", "Second fix", "Third fix", "Fourth fix", "Fifth fix"];
+  const full = { ...releases[0], items };
+  const short = { ...full, items: [...items, "Another fix"] };
+  const illustrated = { ...short, images: ["https://www.spigotmc.org/attachments/example-png.478/"] };
+  const truncated = { ...releases[1], items: ["Truncated change…"] };
   for (const options of [{}, { publish: true, roleIds: [snow(5)] }]) {
-    const all = render({ releases }, options);
-    assert(!JSON.stringify(all).includes(notice));
-    for (const group of [
-      [{ ...releases[0], items: ["One fix", "Two fixes", "Three fixes", "Four fixes"] }],
-      [{ ...releases[0], highlights: ["Payment fixes."] }, { ...releases[1], highlights: ["Improved chat."] }],
-      [releases[0], { ...releases[1], items: ["Truncated change…"] }],
+    for (const [group, expected] of [
+      [[full, releases[1]], []],
+      [[short, releases[1]], [short.url]],
+      [[full, truncated], [truncated.url]],
+      [[illustrated, truncated], [illustrated.url, truncated.url]],
+      [[{ ...full, highlights: ["Fixed payments."] }], [full.url]],
     ]) {
       const [card] = render({ releases: group }, options);
       const parts = card.components.find(c => c.type === 17).components;
-      assert.equal(parts[0].content, notice);
-      assert.equal(parts.filter(c => c.content === notice).length, 1);
+      assert.match(parts[0].content, /^## \[CMI\]/);
+      const buttons = parts.flatMap((part, i) => part.content === notice ? [parts[i + 1].components[0]] : []);
+      assert.deepEqual(buttons.map(b => b.url), expected);
+      assert(buttons.every(b => b.label === "Changelog"));
     }
   }
+});
+
+test("curated highlights allow five and enforce the per-plugin limit", () => {
+  const highlights = ["Saves", "Payments", "Teleports", "Tab list", "Recipes"];
+  const draft = { releases: [{ ...releases[0], highlights }] };
+  const [message] = render(draft);
+  for (const point of highlights) assert(JSON.stringify(message).includes(point));
+  assert.throws(() => render({ releases: [{ ...releases[0], highlights: [...highlights, "Chat"] }] }), /highlights/);
+});
+
+test("a reviewed summary of all changes in a short release needs no extra notice", () => {
+  const highlights = { allChanges: ["Fixed item display in chat and text formatting resets."] };
+  const full = { ...releases[1], items: ["Chat item fix", "Text format reset fix"], highlights };
+  const [message] = render({ releases: [full] });
+  assert(JSON.stringify(message).includes(highlights.allChanges[0]));
+  assert(!JSON.stringify(message).includes("a few highlights"));
+  for (const items of [["Text reset…"], Array.from({ length: 6 }, (_, i) => "Change " + i)]) {
+    assert.throws(() => render({ releases: [{ ...full, items }] }), /complete/);
+  }
+  assert.throws(() => render({ releases: [{ ...full, highlights: { allChanges: ["@everyone"] } }] }), /mention-free/);
 });

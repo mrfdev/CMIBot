@@ -1,6 +1,7 @@
 import { ButtonStyle, ComponentType as Type, MessageFlags } from "discord.js";
 import { isReleaseImage, isReleaseLink, releasePlugin } from "./announcement-sources.mjs";
 
+const MAX_HIGHLIGHTS = 5;
 const repositories = {
   cmi: "CMI", cmilib: "CMILib", jobs: "Jobs", mfm: "MobFarmManager",
   trademe: "TradeMe", residence: "Residence", bottledexp: "BottledExp", tryme: "TryMe",
@@ -15,29 +16,34 @@ function plainText(value) {
     .replace(/\s+/g, " ").trim();
 }
 
-function highlights(release) {
+export function releaseHighlights(release) {
   if (!isReleaseLink(release) || !Array.isArray(release.images) || release.images.length > 3 ||
       !release.images.every((url) => typeof url === "string" && isReleaseImage(url))) {
     throw new Error("Untrusted release destination.");
   }
   if (release.highlights !== undefined) {
-    const lines = release.highlights;
-    if (!Array.isArray(lines) || !lines.length || lines.length > 4 ||
+    const complete = release.highlights?.allChanges;
+    if (complete && (!release.items.length || release.items.length > MAX_HIGHLIGHTS ||
+        release.items.some(item => item.endsWith("…")))) {
+      throw new Error("Only short, complete changelogs can use allChanges.");
+    }
+    const lines = complete ?? release.highlights;
+    if (!Array.isArray(lines) || !lines.length || lines.length > MAX_HIGHLIGHTS ||
         !lines.every((line) => typeof line === "string" && line.length <= 200 &&
           line.trim() && plainText(line.replaceAll("**", "")) === line.replaceAll("**", ""))) {
-      throw new Error("Use one to four short, mention-free highlights.");
+      throw new Error("Use 1 to " + MAX_HIGHLIGHTS + " short, mention-free highlights.");
     }
     return lines;
   }
   const lines = release.items.map(plainText).filter(Boolean);
   if (!lines.length) throw new Error("No suitable highlights.");
-  return lines.slice(0, 3);
+  return lines.slice(0, MAX_HIGHLIGHTS);
 }
 
 function section(release) {
   const { id, label, resourceId } = releasePlugin(release);
   const title = "## [" + label + "](<https://www.spigotmc.org/resources/" + resourceId + "/updates>)  `" + release.version + "`";
-  const points = highlights(release);
+  const points = releaseHighlights(release);
   const lines = points.length === 1 ? points[0] : points.map((item) => "- " + item).join("\n");
   const buttons = [{ ...button("Changelog", release.url), emoji: { name: "🟢" } }];
   if (repositories[id]) buttons.push(button("GitHub", "https://github.com/Zrips/" + repositories[id]));
@@ -47,10 +53,14 @@ function section(release) {
       media: { url }, description: label + " " + release.version + " release illustration",
     })) });
   }
-  parts.push({ type: Type.ActionRow, components: buttons });
   const shown = new Set(points.map(plainText));
-  const shortened = release.items.some(item => item.endsWith("…") || !shown.has(plainText(item)));
-  return { parts, shortened };
+  const shortened = !release.highlights?.allChanges &&
+    release.items.some(item => item.endsWith("…") || !shown.has(plainText(item)));
+  if (shortened) {
+    parts.push(text("These are just a few highlights. Check the **Changelog** for the full list."));
+  }
+  parts.push({ type: Type.ActionRow, components: buttons });
+  return parts;
 }
 
 function detailPages(release, limit) {
@@ -59,7 +69,7 @@ function detailPages(release, limit) {
   const title = "### " + label + " " + release.version + " · More changes";
   let content = title;
   const items = release.items.map(plainText).filter(Boolean);
-  const shown = new Set(release.highlights?.map(plainText) ?? items.slice(0, 3));
+  const shown = new Set(releaseHighlights(release).map(plainText));
   const lines = items.filter(item => !shown.has(item));
   for (const [index, line] of lines.entries()) {
     if (content.length + 3 + line.length > 1800) {
@@ -84,17 +94,12 @@ export function announcementMessages({ releases, details = false }, { publish = 
       new Set(releases.map((r) => r.id)).size !== releases.length) throw new Error("Invalid release group.");
   const pages = [];
   for (let i = 0; i < releases.length; i += 2) {
-    const [first, second] = releases.slice(i, i + 2).map(section);
-    const components = [];
-    if (first.shortened || second?.shortened) {
-      components.push(text("These are just the highlights. Open **Changelog** for the full list of changes."));
-    }
-    components.push(...first.parts);
-    if (second) components.push({ type: Type.Separator }, ...second.parts);
+    const components = section(releases[i]);
+    if (releases[i + 1]) components.push({ type: Type.Separator }, ...section(releases[i + 1]));
     pages.push(components);
   }
   const extended = releases.filter((r) => r.items.length > 18 ||
-    (r.items.length > 3 && (details || r.images.length)));
+    (r.items.length > MAX_HIGHLIGHTS && (details || r.images.length)));
   if (extended.length + pages.length > 8) throw new Error("Too many release pages. Split the announcement before sending.");
   for (const [index, release] of extended.entries()) {
     const available = Math.floor((8 - pages.length) / (extended.length - index));

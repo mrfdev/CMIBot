@@ -17,18 +17,21 @@ npm run announcements -- prepare cmi cmilib
 
 **Sources.** The tool matches the exact plugin version to a SpigotMC update and checks its detail page. It can fall back to Spiget and, for CMI, [Voxel](https://voxel.shop/product/228/cmi/updates). An older listing cannot supply the notes for a newer version. If no source matches, check the publisher’s release page manually and retry later. [BuiltByBit](https://builtbybit.com/resources/cmi.18364/updates) is a manual reference. Requests are bounded, respect provider pauses and reuse successful results for 24 hours per plugin version.
 
-**Editing.** The first three usable source lines provide a starting point. For a large release, choose the changes that matter most to server owners. Give each a short label and describe the effect. Put one to four lines of up to 200 characters each in private `highlights.json`, keyed by plugin and full version. Avoid mentions, links and embedded media. For example, a fictional release could use the following copy.
+**Editing.** The first five usable source lines provide a starting point. For a large release, choose the changes that matter most to server owners. Give each a short label and describe the effect. Put one to five lines of up to 200 characters each in private `highlights.json`, keyed by plugin and full version. Avoid mentions, links and embedded media. If a short summary covers every change, use `allChanges` after reviewing the source. This option requires five or fewer source entries with no truncated lines. The following example illustrates both formats.
 
 ```json
 {
   "cmi@1.2.3.4": [
     "**Player saves** · A failed save no longer interrupts the rest of the batch.",
     "**Payments** · The confirmation now shows the final amount."
-  ]
+  ],
+  "cmilib@1.2.3.4": {
+    "allChanges": ["Fixed item display in chat and text formatting resets."]
+  }
 }
 ```
 
-Run `prepare` again after editing. When either plugin has a shortened changelog, one line at the top of the card directs readers to the full changes. A change to visible copy, a link, a target, a role mapping or a version requires a fresh preview. The tool checks the saved draft against the current catalog at delivery.
+Run `prepare` again after editing. Each shortened list ends with a note directly above that plugin’s Changelog button. Complete lists need no note. A change to visible copy, a link, a target, a role mapping or a version requires a fresh preview. The tool checks the saved draft against the current catalog at delivery.
 
 ## Test privately
 
@@ -36,7 +39,7 @@ Run `npm run announcements -- test <draft-id>` with the returned identifier afte
 
 Check both plugin headings, the exact Changelog link, GitHub links where available, and any pictures. The linked titles open SpigotMC release history. [Discord URL buttons](https://docs.discord.com/developers/components/reference#button-button-styles) use native styling. The green accent and marker distinguish the changelog from GitHub.
 
-Cards show at most two plugins each. Releases with more than 18 changes, or an illustration and more than three changes, get up to two numbered detail pages each by default. Append `--details` to `prepare` for more detail on releases with over three changes. The batch limit is eight messages. Longer lists link to the remaining changes. Split large groups if necessary. Only approved SpigotMC attachments and Zrips upload URLs can appear in the gallery, up to three per plugin. Check the original release for anything omitted.
+Cards show at most two plugins each. Releases with more than 18 changes, or an illustration and more than five changes, get up to two numbered detail pages each by default. Append `--details` to `prepare` for more detail on releases with over five changes. The batch limit is eight messages. Longer lists link to the remaining changes. Split large groups if necessary. Only approved SpigotMC attachments and Zrips upload URLs can appear in the gallery, up to three per plugin. Check the original release for anything omitted.
 
 ## Publish only with explicit approval
 
