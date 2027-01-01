@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2027-01-01T07:17:10.421Z",
+  "generatedAt": "2027-01-01T15:15:01.558Z",
   "sourceServer": "servers/Paper-26.3",
   "paper": {
     "id": "paper",
@@ -103,15 +103,15 @@
       "id": "placeholderapi",
       "label": "PlaceholderAPI",
       "pluginName": "PlaceholderAPI",
-      "version": "2.12.4-DEV-270",
-      "jar": "PlaceholderAPI-2.12.4-DEV-build-270.jar",
+      "version": "2.12.4-DEV-271",
+      "jar": "PlaceholderAPI-2.12.4-DEV-build-271.jar",
       "contextId": null,
       "shared": false,
       "tracked": false,
       "resourceId": null,
       "resourceUrl": "https://ci.extendedclip.com/job/PlaceholderAPI/",
       "website": "",
-      "build": 270,
+      "build": 271,
       "versionSource": {
         "type": "jenkins-artifact",
         "url": "https://ci.extendedclip.com/job/PlaceholderAPI/lastSuccessfulBuild/api/json",
