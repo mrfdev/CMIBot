@@ -1018,19 +1018,24 @@ export function createVersionService(config, dependencies = {}) {
 
     if (source?.type === "jenkins-artifact") {
       const build = await fetchJson(resourceKey, source.url);
-      const artifactPattern = new RegExp(source.artifactPattern, "i");
-      if (!Array.isArray(build?.artifacts) || build.artifacts.length > MAX_PROVIDER_ITEMS) {
-        throw new Error(`${plugin.label} returned an unexpected artifact list.`);
+      if (!Number.isSafeInteger(build?.number) || build.number < 1 ||
+          (build.result !== undefined && build.result !== "SUCCESS") ||
+          (build.building !== undefined && build.building !== false) ||
+          !Array.isArray(build.artifacts) || build.artifacts.length > MAX_PROVIDER_ITEMS) {
+        throw new Error(`${plugin.label} returned an invalid Jenkins build.`);
       }
-      const artifact = build.artifacts.find((entry) => artifactPattern.test(String(entry.fileName)));
-      const match = artifact?.fileName?.match(artifactPattern);
-      if (!Number.isFinite(Number(build?.number)) || !match?.[1]) {
-        throw new Error(`${plugin.label} returned no successful plugin artifact.`);
+      const pattern = new RegExp(source.artifactPattern);
+      const artifacts = build.artifacts.filter((entry) => typeof entry?.fileName === "string" && pattern.test(entry.fileName));
+      const [artifact] = artifacts;
+      if (artifacts.length !== 1 || (artifact.relativePath !== undefined && artifact.relativePath !== `build/libs/${artifact.fileName}`)) {
+        throw new Error(`${plugin.label} returned no unique runnable artifact.`);
       }
-      return {
-        version: normalizeVersionIdentifier(match[1], `${plugin.label} version`),
-        build: normalizeBuild(build.number, `${plugin.label} build`),
-      };
+      const version = normalizeVersionIdentifier(artifact.fileName.match(pattern)[1], `${plugin.label} version`);
+      if (plugin.id === "placeholderapi" && !NUMERIC_RELEASE.test(version) &&
+          PLACEHOLDER_DEV.exec(version)?.[2] !== String(build.number)) {
+        throw new Error("PlaceholderAPI development version does not match the Jenkins build.");
+      }
+      return { version, build: build.number };
     }
 
     throw new Error(`${plugin.label} has no supported upstream version source.`);
@@ -1261,7 +1266,9 @@ export function createVersionService(config, dependencies = {}) {
     prepareReload,
     refreshUpstream,
     // Operator preflight checks one candidate without starting timers or polling the entire catalog.
-    checkPluginRelease: checkPlugin,
+    checkPluginRelease(plugin, { primaryOnly = false } = {}) {
+      return primaryOnly ? checkPrimaryPlugin(plugin) : checkPlugin(plugin);
+    },
     getSnapshot,
     getVersionChanges(plugin, scope = "context") {
       return versionChangesService.resolve(getSnapshot(), plugin, scope);

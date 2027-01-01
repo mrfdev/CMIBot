@@ -264,19 +264,18 @@ async function publicCandidate(plugin, local, templateDirectory, versions, reque
     release = { version: metadata?.version };
     source = metadata?.downloads?.bukkit;
   } else {
-    release = await versions.checkPluginRelease(plugin);
+    // Maven can inform /lookup latest, but only Jenkins can authorize a JAR.
+    release = await versions.checkPluginRelease(plugin, { primaryOnly: id === "placeholderapi" });
   }
   const { version, build } = release;
-  if (typeof version !== "string" || !numeric.test(version)) {
-    // A development build can still be selected explicitly via Downloads.
-    if (id === "placeholderapi" && PLACEHOLDER_DEV.test(version) && !local) return null;
-    throw new Error("Expected a release version.");
-  }
+  const dev = id === "placeholderapi" && PLACEHOLDER_DEV.exec(version);
+  if (typeof version !== "string" || !numeric.test(dev ? dev[1] : version)) throw new Error("Expected a release version.");
   if (local && comparePluginRelease(local, release) > 0) throw new Error("Unconfirmed download.");
   if (comparePluginRelease(plugin, release) >= 0) return null;
   if (id === "placeholderapi" && (release.fallback || !Number.isSafeInteger(build) || build < 1 || build > 99999999)) {
     throw new Error("Missing authoritative Jenkins build.");
   }
+  if (dev && build <= plugin.build) return null;
   const url = officialArtifact({ id, plugin, version, build, source: source && new URL(source) });
   if (id === "luckperms" && url !== source) throw new Error("Unexpected LuckPerms Bukkit URL.");
   const installed = await readPluginMetadata(path.join(templateDirectory, "plugins", plugin.jar), { strict: true });
@@ -305,7 +304,7 @@ export async function prepareDailyUpdates(root, { request = globalThis.fetch, ..
     if (supported.get(id) !== plugin.pluginName || plan.blocked.some((entry) => entry.id === id)) continue;
     const local = plan.candidates.find((item) => item.id === id);
     try {
-      if (publicSources.has(id) && !(id === "placeholderapi" && PLACEHOLDER_DEV.test(local?.version))) {
+      if (publicSources.has(id)) {
         const item = await publicCandidate(plugin, local, templateDirectory, versions, request);
         if (item) candidates.push(item);
       } else if (local) {

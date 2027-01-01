@@ -204,34 +204,102 @@ test("daily refresh isolates unavailable artifacts and refuses mismatched or ove
   }
 });
 
-test("public numeric releases use the exact Residence and Jenkins routes and skip unattended development builds", async (t) => {
+test("daily updates fetch the exact Jenkins release or numbered DEV artifact alongside Residence", async (t) => {
   const residence = {
     id: "residence", pluginName: "Residence", label: "Residence", version: "6.0.4.2", jar: "Residence6.0.4.2.jar",
     versionSource: { type: "zrips-listing", url: "https://zrips.net/Residence/", filePrefix: "Residence" },
   };
   const { root, downloads, jar } = await fixture(t, [papi, residence]);
   await jar("../res.jar", "6.0.4.3", { name: "Residence" });
-  await jar("../papi.jar", "2.12.4", { name: "PlaceholderAPI" });
-  const jenkins = "https://ci.extendedclip.com/job/PlaceholderAPI/272/artifact/build/libs/PlaceholderAPI-2.12.4.jar";
   const zrips = "https://zrips.net/Residence/download.php?file=Residence6.0.4.3.jar";
-  for (const development of [false, true]) {
+  for (const [version, installed] of [
+    ["2.12.4", "PlaceholderAPI-2.12.4-build-272.jar"],
+    ["2.12.4-DEV-272", "PlaceholderAPI-2.12.4-DEV-build-272.jar"],
+  ]) {
+    const fileName = `PlaceholderAPI-${version}.jar`;
+    const jenkins = `https://ci.extendedclip.com/job/PlaceholderAPI/272/artifact/build/libs/${fileName}`;
+    await jar("../papi.jar", version, { name: "PlaceholderAPI" });
     const calls = [];
     const plan = await prepareDailyUpdates(root, { downloads, request: async (input) => {
       calls.push(input);
       if (input === papi.versionSource.url) return Response.json({
-        number: 272, artifacts: [{ fileName: development ? "PlaceholderAPI-2.12.4-DEV-272.jar" : "PlaceholderAPI-2.12.4.jar" }],
+        number: 272, result: "SUCCESS", building: false,
+        artifacts: [{ fileName: `PlaceholderAPI-${version}-plain.jar` }, { fileName, relativePath: `build/libs/${fileName}` }],
       });
       if (input.startsWith(residence.versionSource.url + "?")) return new Response("file=Residence6.0.4.3.jar");
       if (input === zrips) return new Response(await fs.readFile(path.join(root, "res.jar")));
       if (input === jenkins) return new Response(await fs.readFile(path.join(root, "papi.jar")));
       assert.fail("unexpected provider");
     } });
-    assert.equal(calls.length, development ? 3 : 4);
+    assert.equal(calls.length, 4);
     assert.deepEqual(plan.blocked, []);
-    assert.deepEqual(plan.candidates.map((item) => item.jar), [
-      ...(development ? [] : ["PlaceholderAPI-2.12.4-build-272.jar"]), "Residence6.0.4.3.jar",
-    ]);
+    assert.deepEqual(plan.candidates.map((item) => item.jar), [installed, "Residence6.0.4.3.jar"]);
+    assert.equal(plan.candidates[0].version, version);
+    assert.equal(plan.candidates[0].build, 272);
+    assert.deepEqual(await fs.readdir(downloads), []);
   }
+});
+
+test("daily PlaceholderAPI rejects mismatched, ambiguous or unsuccessful Jenkins builds before downloading", async (t) => {
+  const { root, downloads } = await fixture(t, [papi]);
+  const fileName = "PlaceholderAPI-2.12.4-DEV-272.jar";
+  for (const invalid of [
+    { number: 273 }, { number: 0 }, { result: "FAILURE" }, { building: true },
+    { artifacts: [{ fileName, relativePath: "other/" + fileName }] },
+    { artifacts: [{ fileName }, { fileName: "PlaceholderAPI-2.12.4.jar" }] },
+    { artifacts: [{ fileName: "PlaceholderAPI-2.12.4-DEV-272-sources.jar" }] },
+    { artifacts: [{ fileName: "PlaceholderAPI-2.12.4-DEV-0272.jar" }] },
+  ]) {
+    const calls = [];
+    const plan = await prepareDailyUpdates(root, { downloads, request: async (url) => {
+      calls.push(url);
+      return Response.json({ number: 272, result: "SUCCESS", building: false, artifacts: [{ fileName }], ...invalid });
+    } });
+    assert.deepEqual(calls, [papi.versionSource.url]);
+    assert.deepEqual(plan.candidates, []);
+    assert.deepEqual(plan.blocked.map(({ id }) => id), ["placeholderapi"]);
+  }
+});
+
+test("daily Jenkins checks skip unchanged and older builds and never replace a final with its own DEV", async (t) => {
+  const final = { ...papi, version: "2.12.4", jar: "PlaceholderAPI-2.12.4-build-270.jar" };
+  for (const [installed, version, number] of [
+    [papi, "2.12.4-DEV-270", 270],
+    [papi, "2.12.4-DEV-269", 269],
+    [papi, "2.12.3-DEV-272", 272],
+    [papi, "2.12.5-DEV-269", 269],
+    [final, "2.12.4-DEV-272", 272],
+  ]) {
+    const { root, downloads } = await fixture(t, [installed]);
+    const calls = [];
+    const plan = await prepareDailyUpdates(root, { downloads, request: async (url) => {
+      calls.push(url);
+      return Response.json({ number, artifacts: [{ fileName: `PlaceholderAPI-${version}.jar` }] });
+    } });
+    assert.deepEqual(calls, [papi.versionSource.url]);
+    assert.deepEqual(summary(plan), { inspected: 0, candidates: [], blocked: [] });
+  }
+});
+
+test("a local PlaceholderAPI DEV build cannot mask a newer Jenkins build or replace its bytes", async (t) => {
+  const { root, downloads, jar } = await fixture(t, [papi]);
+  const name = "PlaceholderAPI";
+  await jar("PlaceholderAPI-2.12.4-DEV-271.jar", "2.12.4-DEV-271", { name });
+  await jar("../official.jar", "2.12.4-DEV-272", { name });
+  const official = await fs.readFile(path.join(root, "official.jar"));
+  const fileName = "PlaceholderAPI-2.12.4-DEV-272.jar";
+  const request = async (url) => {
+    if (url === papi.versionSource.url) return Response.json({ number: 272, artifacts: [{ fileName }] });
+    assert.equal(url, "https://ci.extendedclip.com/job/PlaceholderAPI/272/artifact/build/libs/" + fileName);
+    return new Response(official);
+  };
+  const plan = await prepareDailyUpdates(root, { downloads, request });
+  assert.deepEqual(plan.blocked, []);
+  assert.deepEqual(plan.candidates[0].bytes, official);
+  await jar(fileName, "2.12.4-DEV-272", { name, body: "different bytes" });
+  const conflict = await prepareDailyUpdates(root, { downloads, request });
+  assert.deepEqual(conflict.candidates, []);
+  assert.deepEqual(conflict.blocked.map(({ id }) => id), ["placeholderapi"]);
 });
 
 test("LuckPerms only accepts the matching Bukkit artifact and a changed file cannot replace the verified bytes", async (t) => {

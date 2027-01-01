@@ -11,7 +11,11 @@ Run on the operator Mac from the project root. The Downloads check is part of sn
 
 ## Official downloads
 
-The daily command checks installed public plugins against their configured release metadata. It fetches a JAR only for a newer numeric release. The public routes are limited to the exact LuckPerms Bukkit loader from official metadata, Residence from the free Zrips listing, and a matching numbered PlaceholderAPI build from Jenkins. A development build of PlaceholderAPI needs a separately supplied Downloads candidate. The updater rejects redirects, oversized responses, mismatched versions or plugin identities, and unexpected download destinations. It checks the SHA-256 of the selected bytes again during installation and export.
+The daily command checks installed public plugins against their configured release metadata. The public routes are limited to the exact LuckPerms Bukkit loader from official metadata, Residence from the free Zrips listing, and the runnable PlaceholderAPI JAR from its latest successful Jenkins build. LuckPerms and Residence require numeric releases. The updater rejects redirects, oversized responses, mismatched versions or plugin identities, and unexpected download destinations. It checks the SHA-256 of the selected bytes again during installation and export.
+
+PlaceholderAPI accepts both final releases and numbered `X.Y.Z-DEV-N` builds directly from Jenkins. The development suffix must match the Jenkins job number. A final release supersedes development builds of the same version. The updater ignores sources, Javadoc and plain JARs. It downloads at most one newer artifact from the numbered job, even when Downloads is empty. A local copy of the same build must match the official bytes. Maven metadata can inform `/lookup latest` but cannot authorize an automated download.
+
+A verified update triggers the full refresh even when the snapshot is under 18 hours old. The scheduled job publishes and deploys after the checks and review below. The deployment restarts the bot once and checks its health. For PlaceholderAPI, confirm the new version and build in `/lookup latest scope:all` after restart.
 
 A blocked candidate stays on its installed version. Other verified updates and a due snapshot may proceed. If Downloads is unavailable, the plan reports it and still checks the public providers. Spigot-only plugins require an operator download. No bot process downloads or executes plugin updates in production.
 
