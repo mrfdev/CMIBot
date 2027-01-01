@@ -99,7 +99,7 @@ function stripHtml(value) {
   );
 }
 
-function decodeBase64Html(value) {
+export function decodeBase64Html(value) {
   const encoded = String(value ?? "").trim();
   if (
     !encoded ||
@@ -160,6 +160,10 @@ function collectChangeLines(value) {
     output.push(line);
   }
   return output;
+}
+
+export function changeLinesFromHtml(html) {
+  return collectChangeLines(stripHtml(html));
 }
 
 function boundedItems(lines) {
@@ -315,7 +319,7 @@ function parseSpigetUpdates(payload, resource) {
     }
     seenVersions.add(version);
     const decoded = decodeBase64Html(update.description);
-    const details = boundedItems(collectChangeLines(stripHtml(decoded)));
+    const details = boundedItems(changeLinesFromHtml(decoded));
     const updateId = Number(update.id);
     releases.push({
       version,

@@ -459,6 +459,12 @@ Aggregate alerts are disabled unless `DISCORD_ADMIN_ALERT_CHANNEL_ID` names a te
 
 When a check fails after its retries, the alert names the affected resource, gives a short reason such as a timeout or HTTP status, and shows its last known version if available. A change in the affected resource or reason triggers a new alert even if the failure count stays the same. Unchanged alerts stay quiet across restarts and deployments until the configured reminder interval (24 hours by default). A new version or a changed incident alerts immediately. Recovery is announced once. After successful delivery the bot stores only a timestamp, schema version and hashes of the destination and incident in the shared, private `logs/attention-state.json` file. An unreadable receipt leaves alerts enabled. Alert text and logs omit resource IDs, URLs, paths, hostnames, channel IDs, and raw errors. Admins can use `/lookup alerts-test` to send a clearly marked delivery test that also summarizes the current data state without changing incident or recovery deduplication.
 
+## Manual Release Announcements
+
+The [release announcement guide](docs/release-announcements.md) covers private previews and manually approved publication to following channels. Run `npm run announcements -- status` on the configured operator workstation to compare the latest published versions with the clean snapshot. Use `npm run announcements -- prepare cmi cmilib` to draft a combined Highlights card.
+
+A successful deployment can prepare drafts locally. Public posting stays disabled by default. A verified private preview and separate operator approval are required before publication. The release workflow has no Discord command and never runs from an update alert.
+
 ## Health Output
 
 `/lookup health` is admin-only and ephemeral. It reports the release, uptime, Discord readiness, cache readiness and freshness, aggregate derived-index reuse/rebuild/rejection counts, clean-data generation time, upstream version-check state, startup-validation state, bounded command/search/reload/AI aggregates, process memory, and service-log protection state. It intentionally omits query text, channel and role IDs, routes, hostnames, usernames, and filesystem paths.

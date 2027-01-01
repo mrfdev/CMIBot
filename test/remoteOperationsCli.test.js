@@ -100,6 +100,34 @@ test("remote status uses the private configuration without splitting the remote 
   }
 });
 
+test("only a successful forward deploy prepares opted-in local drafts without a Discord client", async (t) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "lookup-draft-"));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const directory = path.join(temp, ".cmibot-announcements");
+  await fs.mkdir(directory, { mode: 0o700 });
+  const put = (name, data) => fs.writeFile(path.join(directory, name + ".json"), JSON.stringify(data), { mode: 0o600 });
+  const catalog = JSON.parse(await fs.readFile(path.join(repositoryRoot, "data/versions.json"), "utf8"));
+  const cmi = catalog.plugins.find((item) => item.id === "cmi");
+  const notes = { url: "https://www.spigotmc.org/resources/3742/update?update=9", source: "SpigotMC", items: ["Save fix"], images: [] };
+  await put("ledger", { reviewedAt: new Date().toISOString(), published: { "cmi@1.2.3.4": {} }, receipts: {} });
+  await put("cache", { entries: { cmi: { version: cmi.version, notes, until: Date.now() + 60_000 } } });
+  await put("settings", { prepareOnDeploy: true, publishingEnabled: false });
+  const drafts = async () => (await fs.readdir(directory)).filter(f => f.startsWith("draft-"));
+  const failed = await createFixture(temp, { exitCode: 3 });
+  await assert.rejects(runRemote(["deploy"], failed.environment), { code: 3 });
+  const fixture = await createFixture(temp);
+  for (const args of [["deploy", "--rollback"], ["update"], ["restart"]]) await runRemote(args, fixture.environment);
+  assert.deepEqual(await drafts(), []);
+  const result = await runRemote(["deploy"], fixture.environment);
+  assert.match(result.stdout, /Announcement draft ready/);
+  assert.equal((await drafts()).length, 1);
+  assert.doesNotMatch(result.stdout, /Save fix|https:|3742/);
+  await put("settings", { prepareOnDeploy: false });
+  assert.doesNotMatch((await runRemote(["deploy"], fixture.environment)).stdout, /Announcement draft ready/);
+  await fs.writeFile(path.join(directory, "settings.json"), "{bad");
+  assert.match((await runRemote(["deploy"], fixture.environment)).stderr, /draft preparation/);
+});
+
 test("remote ai-status uses only the narrow operator command", async () => {
   const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "lookupbot-remote-"));
   try {

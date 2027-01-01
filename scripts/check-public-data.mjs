@@ -5,6 +5,7 @@ const privateFile = /(?:^|\/)(?:\.DS_Store|\.env(?:[.-].*)?|\.cmibot-remote.*\.j
 const lookupIndex = /^\w+Plugin\/data\/(?:cmdperms|commands|faq|materials|permissions|placeholders|tabcompletes|generated-(?:commands|permissions|placeholders))\.log$/;
 
 export function isPrivatePath(name) {
+  if (/(?:^|\/)\.cmibot-announcements(?:\/|$)/i.test(name)) return true;
   if (name === ".env.example" || name === ".cmibot-remote.example.json") return false;
   if (privateFile.test(name) || isExcludedSnapshotPath(name)) return true;
   if (/\.log(?:\.\d+)?$/i.test(name)) return !lookupIndex.test(name);

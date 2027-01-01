@@ -5,6 +5,7 @@ node_modules/
 .env-*
 !.env.example
 .cmibot-remote.json
+.cmibot-announcements/
 .cmibot-remote.*.json
 !.cmibot-remote.example.json
 .scratch/

@@ -2,6 +2,11 @@
 
 This file records material LookupBot changes by ship date. User-facing examples intentionally omit private identifiers, infrastructure details, credentials, and host-specific paths.
 
+## 2027-01-01
+
+- Prepare manual release announcements from the clean catalog and exact changelogs. Add silent private Highlights previews, optional illustrations, numbered detail pages and a publication record that prevents repeat pings on retry.
+- Let operators prepare pending drafts after a healthy deployment. Publishing to followers requires a separate, explicitly confirmed action.
+
 ## 2026-12-31
 
 - Report new test server warnings and errors in the private daily refresh notice. Remember active issues across runs and alert again after recovery or escalation.

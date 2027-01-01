@@ -2,12 +2,14 @@
 
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DEFAULT_CONFIG_PATH = path.join(repositoryRoot, ".cmibot-remote.json");
+const configPath = process.env.CMIBOT_REMOTE_CONFIG
+  ? path.resolve(process.env.CMIBOT_REMOTE_CONFIG)
+  : path.join(repositoryRoot, ".cmibot-remote.json");
 const MAX_CONFIG_BYTES = 16 * 1024;
 const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
 const EXPECTED_CONFIG_KEYS = ["host", "nodePath", "projectRoot"];
@@ -131,9 +133,6 @@ function parseConfiguration(contents) {
 }
 
 async function loadConfiguration() {
-  const configPath = process.env.CMIBOT_REMOTE_CONFIG
-    ? path.resolve(process.env.CMIBOT_REMOTE_CONFIG)
-    : DEFAULT_CONFIG_PATH;
   let handle;
 
   try {
@@ -230,11 +229,20 @@ async function main() {
   const operation = parseOperation(command, args);
   const configuration = await loadConfiguration();
   process.exitCode = await runRemote(configuration, buildRemoteCommand(configuration, operation));
-  if (process.exitCode === 0 && command === "deploy" && !args.length && configuration.updateAlertsRoot) {
-    // The deploy has already passed its own health gate. Never undo it for a secondary sync failure.
-    if (!(await syncConfirmations(configuration.updateAlertsRoot))) {
-      console.warn("LookupBot deployed successfully. UpdateAlerts confirmations need a retry.");
-    }
+  if (process.exitCode !== 0 || command !== "deploy" || args.length) return;
+  // The deploy has passed its health gate. A secondary operation must not roll it back.
+  if (configuration.updateAlertsRoot && !(await syncConfirmations(configuration.updateAlertsRoot))) {
+    console.warn("LookupBot deployed successfully. UpdateAlerts confirmations need a retry.");
+  }
+  const directory = path.join(path.dirname(configPath), ".cmibot-announcements");
+  try {
+    if (!(await lstat(directory, { throwIfNoEntry: false }))) return;
+    const { prepareAfterDeploy } = await import("./announcements.mjs");
+    const draft = await prepareAfterDeploy(directory);
+    if (draft?.id) console.log("Announcement draft ready for private review: " + draft.id);
+    if (draft?.unavailable?.length) console.warn("No verified changelog yet for " + draft.unavailable.join(", ") + ".");
+  } catch (error) {
+    if (error.code !== "ENOENT") console.warn("LookupBot deployed successfully. Check local draft preparation.");
   }
 }
 

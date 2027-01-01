@@ -6,6 +6,13 @@
 - The destination host, account, executable path, and project path belong only in the ignored `.cmibot-remote.json` file. Never put those values in tracked files, public issues, pull requests, commit messages, or user-facing bot output.
 - Do not expose operational controls through Discord, invoke host-local launchd scripts on the operator workstation, or start a second manual `npm start` process.
 
+### Manual release announcements
+
+- Use the workstation workflow in `docs/release-announcements.md` for announcement requests. Select only the requested plugins. Check the publication record and match each changelog to the clean catalog before writing highlights.
+- A request for a test authorizes only a silent preview in the reviewed private channel. Never enable public posting, ping roles or crosspost on a preview, alert, refresh or deployment.
+- Require the operator's explicit approval for public release of the verified draft and distribution to followers. Restore the private publishing switch to false after the attempt. Reconcile interrupted sends against the existing receipts before retrying.
+- Keep all destinations, role IDs, drafts and receipts in the ignored private operator directory. Never include them in Git or public documentation.
+
 ### Alert-driven tracked updates
 
 - When the user pastes an admin alert containing specific update transitions and says "update those N", treat the pasted list as the exact authorized scope and the listed newer versions/builds as the requested targets.

@@ -5,6 +5,8 @@ const MAX_TRACKED_CIRCUITS = 256;
 const REQUEST_GAP_MS = new Map([["spiget", 250], ["spigot", 1_000], ["zrips", 250], ["helpchat", 1_000]]);
 const PROVIDERS = new Map([
   ["api.spiget.org", "spiget"],
+  ["voxel.shop", "voxel"],
+  ["spigotmc.org", "spigot"],
   ["api.spigotmc.org", "spigot"],
   ["fill.papermc.io", "paper"],
   ["zrips.net", "zrips"],

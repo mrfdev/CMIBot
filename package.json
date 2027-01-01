@@ -6,6 +6,7 @@
   "description": "Channel-aware Discord lookup bot for Zrips plugin support data.",
   "scripts": {
     "start": "node src/index.js",
+    "announcements": "node scripts/announcements.mjs",
     "ai:status": "node scripts/cmibot-ops.mjs ai-status",
     "dev": "node --watch src/index.js",
     "remote": "node scripts/cmibot-remote.mjs",
